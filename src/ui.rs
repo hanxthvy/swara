@@ -520,6 +520,11 @@ pub struct App {
 
     thumbs: HashMap<String, Option<TextureHandle>>,
     thumb_pending: HashSet<String>,
+    /// Kapan tiap sampul terakhir dipakai (nomor bingkai). Cache dibatasi
+    /// `batasi_sampul`: tanpa batas RAM naik terus selama menjelajah (78 sampul
+    /// ≈ 66 MB) dan tidak pernah turun.
+    thumb_pakai: std::cell::RefCell<HashMap<String, u64>>,
+    bingkai: u64,
     thumb_rx: Receiver<ThumbOut>,
     thumb_tx: Sender<ThumbOut>,
 
@@ -611,6 +616,8 @@ impl App {
             drag_pos: None,
             thumbs: HashMap::new(),
             thumb_pending: HashSet::new(),
+            thumb_pakai: std::cell::RefCell::new(HashMap::new()),
+            bingkai: 0,
             thumb_rx,
             thumb_tx,
             scheme: theme::scheme(true, None),
@@ -1119,7 +1126,43 @@ impl App {
     }
 
     fn thumb_of(&self, url: &str) -> Option<TextureHandle> {
+        if self.thumbs.contains_key(url) {
+            self.thumb_pakai
+                .borrow_mut()
+                .insert(url.to_string(), self.bingkai);
+        }
         self.thumbs.get(url).and_then(|x| x.clone())
+    }
+
+    /// Buang sampul yang paling lama tidak dipakai kalau cache melewati batas.
+    /// Yang dipakai pada bingkai ini sedang terlihat (atau baru selesai dimuat),
+    /// jadi tidak pernah ikut dibuang: membuangnya hanya memicu unduhan ulang
+    /// tiap bingkai — itu justru membuat CPU 100% dan sampul berkedip.
+    fn batasi_sampul(&mut self) {
+        const MAKS: usize = 32;
+        if self.thumbs.len() <= MAKS {
+            return;
+        }
+        let pakai = self.thumb_pakai.borrow();
+        let mut urut: Vec<(u64, String)> = self
+            .thumbs
+            .keys()
+            .filter_map(|k| {
+                let p = pakai.get(k).copied().unwrap_or(0);
+                if p == self.bingkai {
+                    None
+                } else {
+                    Some((p, k.clone()))
+                }
+            })
+            .collect();
+        drop(pakai);
+        urut.sort_unstable();
+        let buang = self.thumbs.len() - MAKS;
+        for (_, k) in urut.into_iter().take(buang) {
+            self.thumbs.remove(&k);
+            self.thumb_pakai.borrow_mut().remove(&k);
+        }
     }
 
     fn cover_of(&self) -> Option<TextureHandle> {
@@ -1324,10 +1367,17 @@ impl App {
         let _ = idx;
         let playing_this = self.current.as_ref().map(|c| c.id == t.id).unwrap_or(false);
         let ctx = ui.ctx().clone();
-        self.ensure_thumb(&ctx, &t.thumb);
         let h = if dense { 50.0 } else { 56.0 };
         let side = if dense { 38.0 } else { 40.0 };
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+        // `ScrollArea` menjalankan semua baris walau sudah di luar layar; tanpa
+        // cek ini sampul seluruh halaman ikut dimuat dan tinggal di RAM. Cek
+        // yang sama dipakai saat memakai teksturnya: `thumb_of` mencatat
+        // pemakaian, dan sampul di luar layar tidak boleh ikut tercatat.
+        let lihat = ui.is_rect_visible(rect);
+        if lihat {
+            self.ensure_thumb(&ctx, &t.thumb);
+        }
         if playing_this {
             ui.painter()
                 .rect_filled(rect, Rounding::same(shape::ROW), s.surface_high);
@@ -1342,7 +1392,11 @@ impl App {
         let img = Rect::from_min_size(pos2(rect.left() + 4.0, mid - side / 2.0), vec2(side, side));
         ui.painter()
             .rect_filled(img, Rounding::same(shape::RAD_THUMB), s.surface_high);
-        if let Some(tex) = self.thumb_of(&t.thumb) {
+        if let Some(tex) = if lihat {
+            self.thumb_of(&t.thumb)
+        } else {
+            None
+        } {
             egui::Image::new((tex.id(), tex.size_vec2()))
                 .fit_to_exact_size(vec2(side, side))
                 .rounding(Rounding::same(shape::RAD_THUMB))
@@ -1399,10 +1453,17 @@ impl App {
     fn card(&mut self, ui: &mut Ui, card: &Card, w: f32) {
         let s = self.scheme;
         let ctx = ui.ctx().clone();
-        self.ensure_thumb(&ctx, &card.thumb);
-        let tex = self.thumb_of(&card.thumb);
         let tinggi = w + 76.0;
         let (wadah, resp) = ui.allocate_exact_size(vec2(w, tinggi), Sense::click());
+        let lihat = ui.is_rect_visible(wadah);
+        if lihat {
+            self.ensure_thumb(&ctx, &card.thumb);
+        }
+        let tex = if lihat {
+            self.thumb_of(&card.thumb)
+        } else {
+            None
+        };
         ui.painter()
             .rect_filled(wadah, Rounding::same(shape::CARD), s.surface_low);
         if resp.hovered() {
@@ -1564,7 +1625,6 @@ impl App {
 // ------------------------------------------------------------------ tata letak
 
 impl App {
-
     fn ui(&mut self, ctx: &egui::Context) {
         let s = self.scheme;
         let w = ctx.screen_rect().width();
@@ -3427,16 +3487,23 @@ impl App {
         let s = self.scheme;
         let _ = idx;
         let ctx = ui.ctx().clone();
-        self.ensure_thumb(&ctx, &c.thumb);
         let playing = self.current.as_ref().map(|t| t.id == c.id).unwrap_or(false);
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
+        let lihat = ui.is_rect_visible(rect);
+        if lihat {
+            self.ensure_thumb(&ctx, &c.thumb);
+        }
         let img = Rect::from_center_size(
             pos2(rect.left() + 26.0, rect.center().y),
             vec2(52.0, 52.0),
         );
         ui.painter()
             .rect_filled(img, Rounding::same(6.0), s.surface_high);
-        if let Some(tex) = self.thumb_of(&c.thumb) {
+        if let Some(tex) = if lihat {
+            self.thumb_of(&c.thumb)
+        } else {
+            None
+        } {
             egui::Image::new((tex.id(), tex.size_vec2()))
                 .fit_to_exact_size(vec2(52.0, 52.0))
                 .rounding(Rounding::same(6.0))
@@ -3483,11 +3550,18 @@ impl App {
     fn mobile_tile(&mut self, ui: &mut Ui, c: &Card, w: f32) -> bool {
         let s = self.scheme;
         let ctx = ui.ctx().clone();
-        self.ensure_thumb(&ctx, &c.thumb);
         let (rect, resp) = ui.allocate_exact_size(vec2(w, w), Sense::click());
+        let lihat = ui.is_rect_visible(rect);
+        if lihat {
+            self.ensure_thumb(&ctx, &c.thumb);
+        }
         ui.painter()
             .rect_filled(rect, Rounding::same(6.0), s.surface_high);
-        if let Some(tex) = self.thumb_of(&c.thumb) {
+        if let Some(tex) = if lihat {
+            self.thumb_of(&c.thumb)
+        } else {
+            None
+        } {
             egui::Image::new((tex.id(), tex.size_vec2()))
                 .fit_to_exact_size(vec2(w, w))
                 .rounding(Rounding::same(6.0))
@@ -4168,6 +4242,9 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Nomor bingkai untuk cache sampul: `thumb_of` mencatat bingkai terakhir
+        // tiap sampul dipakai, `batasi_sampul` membuang yang sudah lama.
+        self.bingkai += 1;
         // Unduhan berjalan di thread pekerja dan kemajuannya dibaca dari peta
         // bersama, jadi bingkai harus diminta sendiri selama masih ada unduhan.
         if !self.unduh_aktif.is_empty() {
@@ -4272,6 +4349,7 @@ impl eframe::App for App {
                         self.set_seed(&img);
                     }
                 }
+                self.thumb_pakai.borrow_mut().insert(u.clone(), self.bingkai);
                 self.thumbs.insert(u, Some(tex));
             }
         }
@@ -4344,17 +4422,25 @@ impl eframe::App for App {
         // `bridge.rs`; di sini tinggal memantulkan keadaan ke D-Bus saat UI
         // sendiri yang mengganti lagu. Posisi/status dikabarkan jembatan, yang
         // tetap hidup walau jendela tidak menggambar.
-        if self.loading || self.progress.playing || self.toast.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(80));
-        }
 
         // Tetap bangun walau jendela disembunyikan di workspace lain. Tanpa
         // detak ini egui hanya menggambar saat ada input, jadi lagu yang habis
         // tidak pernah lanjut ke antrean berikutnya sampai jendelanya dibuka.
+        //
+        // 200 ms, bukan 80: bilah durasi cukup 5 bingkai per detik, dan tiap
+        // bingkai penuh (tesselasi + unggah + tukar buffer) itu biaya CPU/GPU
+        // terus-menerus — di Pixel 6 inilah yang membuat HP anget saat memutar
+        // musik. Saat jeda tidak ada yang bergerak, jadi 1 detik saja. Animasi
+        // egui (lembar pemutar, toast, gulir) meminta bingkainya sendiri, jadi
+        // tidak ada yang jadi patah-patah karena ini.
         if std::env::var("SWARA_TICK_DEBUG").is_ok() {
             eprintln!("[tick] pos={:.1} fps_ok", self.progress.pos);
         }
-        let tick = if self.current.is_some() { 200 } else { 1000 };
+        let tick = if self.loading || self.progress.playing {
+            200
+        } else {
+            1000
+        };
         ctx.request_repaint_after(std::time::Duration::from_millis(tick));
 
         // Semua pintasan huruf diabaikan saat ada kolom teks yang fokus, jadi
@@ -4446,6 +4532,7 @@ impl eframe::App for App {
         // Toast digambar di luar cabang tata letak: dulu cuma ada di jalur
         // desktop, jadi di ponsel pesan seperti "tersimpan" tidak pernah tampil.
         self.gambar_toast(ctx);
+        self.batasi_sampul();
     }
 }
 

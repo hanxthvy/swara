@@ -402,7 +402,18 @@ fn audio_thread(
     let mut main_terakhir = false;
 
     loop {
-        match rx.recv_timeout(Duration::from_millis(20)) {
+        // Detak 20 ms dulu berarti 50 bangun per detik hanya untuk melihat
+        // apakah sink sudah kosong. 60 ms cukup untuk itu (ujung lagu terlambat
+        // paling banyak 60 ms) dan saat jeda/berhenti thread benar-benar tidur
+        // sampai perintah berikutnya — wakeup tetap inilah yang menahan CPU
+        // dari tidur nyenyak, dan di ponsel itu terasa sebagai HP anget.
+        let aktif = cur.as_ref().map(|c| c.playing).unwrap_or(false);
+        let msg = if aktif {
+            rx.recv_timeout(Duration::from_millis(60))
+        } else {
+            rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        match msg {
             Ok(Cmd::Play(buf, start, dur)) => {
                 if let Some(c) = cur.take() {
                     c.sink.stop();
