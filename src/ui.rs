@@ -1061,10 +1061,12 @@ impl App {
             self.toast("belum ada lagu");
             return;
         };
-        if self.logged.is_none() {
-            self.toast("masuk dulu lewat sesi Chromium");
-            return;
-        }
+        // Sengaja tidak ada penjaga `self.logged` di sini: tombol suka di kartu
+        // pemutar Android masuk lewat jalur ini, dan dulu penjaga itu membuat
+        // tombolnya diam saja (toast "masuk dulu lewat sesi Chromium") padahal
+        // sesi WebView-nya hidup — pemeriksaan login cuma berhasil kalau
+        // `Job::Login` sempat jalan. Kalau memang tidak ada sesi, `api.rate`
+        // gagal dan `Out::Failed` memberi tahu dengan pesan aslinya.
         let lama = self.rating.get(&id).copied().unwrap_or(0);
         let baru = if lama == nilai { 0 } else { nilai };
         if baru == 0 {
@@ -3761,26 +3763,56 @@ impl App {
     /// Pemutar penuh ponsel, mengikuti koordinat kanvas `M · Pemutar penuh`
     /// (390x844). Angka bawah dihitung dari dasar layar supaya tetap masuk di
     /// layar yang lebih pendek, sedang sampul menyesuaikan sisa ruang.
-    fn mobile_player(&mut self, ctx: &egui::Context) {
+    /// Lembar pemutar penuh ponsel. `t` 0..1 dari animasi bawaan egui: isinya
+    /// digeser naik dari bawah sementara latarnya memudar masuk, jadi membuka
+    /// dan menutup pemutar sama-sama beranimasi (dulu langsung melompat).
+    fn mobile_player(&mut self, ctx: &egui::Context, t: f32) {
+        let s = self.scheme;
+        let screen = ctx.screen_rect();
+        let dy = (1.0 - t) * screen.height();
+        egui::Area::new("np-phone".into())
+            .fixed_pos(screen.min)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.set_clip_rect(screen);
+                // Latar ikut memudar: `surface` dikalikan `t`, jadi feed di
+                // belakangnya masih tembus selama animasi berjalan.
+                ui.painter().rect_filled(
+                    Rect::from_min_max(pos2(screen.left(), screen.top() + dy), screen.max),
+                    Rounding::ZERO,
+                    s.surface.gamma_multiply(t),
+                );
+                // Menelan ketukan supaya feed di belakang tidak ikut tertekan.
+                ui.interact(screen, egui::Id::new("np-phone-blok"), Sense::click());
+                let body = Rect::from_min_max(
+                    pos2(screen.left() + 18.0, screen.top() + dy + 12.0 + self.inset_atas),
+                    pos2(screen.right() - 18.0, screen.bottom()),
+                );
+                let clip =
+                    Rect::from_min_max(pos2(screen.left(), screen.top() + dy), screen.max);
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(body)
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                child.set_clip_rect(clip);
+                self.mobile_body(&mut child);
+            });
+        // terus minta gambar selama animasi berjalan, termasuk saat menutup
+        if t > 0.0 && t < 1.0 {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Isi pemutar penuh ponsel, dipisah dari pembungkusnya karena `CentralPanel`
+    /// tidak bisa bersarang di dalam `Area` yang dianimasikan.
+    fn mobile_body(&mut self, ui: &mut Ui) {
         let s = self.scheme;
         let cur = self.current.clone();
         let dur = self.progress.dur;
         let mut tutup = false;
         let mut seek_ke: Option<f64> = None;
-        let atas = self.inset_atas;
         let bawah = self.inset_bawah;
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::none()
-                    .fill(s.surface)
-                    .inner_margin(egui::Margin {
-                        left: 18.0,
-                        right: 18.0,
-                        top: 12.0 + atas,
-                        bottom: 12.0 + bawah,
-                    }),
-            )
-            .show(ctx, |ui| {
                 // ---- baris atas
                 ui.horizontal(|ui| {
                     let (r, resp) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
@@ -4001,7 +4033,7 @@ impl App {
                         self.worker.send(Job::Radio(t.id));
                     }
                 }
-            });
+        ui.add_space(12.0 + bawah);
         if let Some(v) = seek_ke {
             self.player.seek(v);
         }
@@ -4521,10 +4553,12 @@ impl eframe::App for App {
         if lebar < 800.0 || cfg!(target_os = "android") {
             // Di layar ponsel tata letaknya mengikuti aplikasi YouTube Music:
             // header, chip suasana, daftar, grid pintasan, mini player, tab bawah.
-            if self.expanded {
-                self.mobile_player(ctx);
-            } else {
-                self.mobile(ctx, lebar);
+            // Lembar pemutar digambar DI ATAS feed dan dianimasikan, jadi
+            // mini player tetap ada di belakangnya selama geseran berjalan.
+            self.mobile(ctx, lebar);
+            let t = ctx.animate_bool_with_time(egui::Id::new("np-phone"), self.expanded, 0.22);
+            if t > 0.0 {
+                self.mobile_player(ctx, t);
             }
         } else {
             self.ui(ctx);
