@@ -2043,7 +2043,7 @@ impl App {
         let logged = self.logged.clone();
         let mut keluar = false;
         let mut masuk = false;
-        let (av) = ui.interact(avatar, egui::Id::new("tb-avatar"), Sense::click());
+        let av = ui.interact(avatar, egui::Id::new("tb-avatar"), Sense::click());
         ui.painter()
             .circle_filled(avatar.center(), 17.0, s.surface_highest);
         ui.painter().text(
@@ -4423,6 +4423,11 @@ impl eframe::App for App {
                 }
                 self.thumb_pakai.borrow_mut().insert(u.clone(), self.bingkai);
                 self.thumbs.insert(u, Some(tex));
+            } else {
+                // Gagal permanen (404/host ditolak): catat sebagai kosong supaya
+                // `ensure_thumb` tidak meminta ulang tiap bingkai. Entri ini ikut
+                // dibuang `batasi_sampul`, jadi masih bisa dicoba lagi nanti.
+                self.thumbs.insert(u, None);
             }
         }
 
