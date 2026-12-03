@@ -21,6 +21,16 @@ use std::time::{Duration, Instant};
 
 type ThumbOut = (String, Option<(Vec<u8>, TextureHandle)>);
 
+/// Jaga jumlah pengunduh sampul maksimum empat. Slot selalu dilepas saat
+/// thread selesai atau panic.
+struct ThumbnailSlot(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for ThumbnailSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Home,
@@ -527,6 +537,9 @@ pub struct App {
     bingkai: u64,
     thumb_rx: Receiver<ThumbOut>,
     thumb_tx: Sender<ThumbOut>,
+    /// Izin pengunduh sampul. Tanpa batas, scrolling cepat membuat satu thread
+    /// per thumbnail dan RAM melonjak.
+    thumb_slot: Arc<std::sync::atomic::AtomicUsize>,
 
     scheme: Scheme,
     seed: Option<[u8; 3]>,
@@ -620,6 +633,7 @@ impl App {
             bingkai: 0,
             thumb_rx,
             thumb_tx,
+            thumb_slot: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             scheme: theme::scheme(true, None),
             seed: None,
             toast: None,
@@ -740,7 +754,7 @@ impl App {
                         g.id = id.clone();
                         g.suka = suka;
                         drop(g);
-                        crate::ctl::tulis(&self.suka);
+                        crate::ctl::write(&self.suka);
                     }
                 }
             }
@@ -753,6 +767,10 @@ impl App {
                 } else {
                     self.toast("gagal menyimpan lagu");
                 }
+            }
+            Out::DownloadFailed(id, e) => {
+                self.unduh_aktif.remove(&id);
+                self.toast(format!("gagal menyimpan: {e}"));
             }
             Out::Rated(id, like) => {
                 let _ = id;
@@ -820,7 +838,7 @@ impl App {
                 }
                 if self.seed.is_none() {
                     if let Some(bytes) = art {
-                        if let Ok(img) = image::load_from_memory(&bytes) {
+                        if let Some(img) = crate::net::decode_image(&bytes) {
                             self.set_seed(&img);
                         }
                     }
@@ -1079,7 +1097,7 @@ impl App {
             g.id = id.clone();
             g.suka = baru == 1;
             drop(g);
-            crate::ctl::tulis(&self.suka);
+            crate::ctl::write(&self.suka);
         }
         self.worker.send(Job::Rate(id, baru == 1));
         self.toast(match baru {
@@ -1110,19 +1128,39 @@ impl App {
         if url.is_empty() || self.thumbs.contains_key(url) || self.thumb_pending.contains(url) {
             return;
         }
+        // Empat unduhan serentak cukup untuk layar; lebih dari itu hanya
+        // menumpuk thread dan alokasi gambar.
+        const MAX_THUMBNAIL_DOWNLOADS: usize = 4;
+        if self
+            .thumb_slot
+            .try_update(
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+                |n| (n < MAX_THUMBNAIL_DOWNLOADS).then_some(n + 1),
+            )
+            .is_err()
+        {
+            return;
+        }
         self.thumb_pending.insert(url.to_string());
         let api = self.api.clone();
         let tx = self.thumb_tx.clone();
         let c = ctx.clone();
         let u = url.to_string();
+        let slot = ThumbnailSlot(self.thumb_slot.clone());
         std::thread::spawn(move || {
+            let _slot = slot;
             let got = api.fetch_image(&u).ok().and_then(|b| {
-                image::load_from_memory(&b).ok().map(|img| {
-                    let tex = load_texture(&c, &format!("t{}", hash_name(&u)), &img);
+                crate::net::decode_image(&b).map(|img| {
+                    // Simpan tekstur sekecil yang dibutuhkan layar. JPEG bisa
+                    // saja jauh lebih besar dari 544 px.
+                    let small = img.thumbnail(544, 544);
+                    let tex = load_texture(&c, &format!("t{}", hash_name(&u)), &small);
                     (b, tex)
                 })
             });
             let _ = tx.send((u, got));
+            crate::wake::wake();
             c.request_repaint();
         });
     }
@@ -1164,6 +1202,10 @@ impl App {
         for (_, k) in urut.into_iter().take(buang) {
             self.thumbs.remove(&k);
             self.thumb_pakai.borrow_mut().remove(&k);
+        }
+        // Peta pemakaian tidak boleh terus tumbuh walau tidak ada tekstur.
+        if self.thumb_pakai.borrow().len() > MAKS * 2 {
+            self.thumb_pakai.borrow_mut().clear();
         }
     }
 
@@ -2388,9 +2430,7 @@ impl App {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if self.chip(ui, "Semua", true).clicked() {}
-            if self.chip(ui, "Berikutnya", false).clicked() {
-                ui.ctx().request_repaint();
-            }
+            if self.chip(ui, "Berikutnya", false).clicked() {}
         });
         ui.add_space(6.0);
         let queue = self.queue.clone();
@@ -4377,7 +4417,7 @@ impl eframe::App for App {
             if let Some((bytes, tex)) = got {
                 let is_cover = self.current.as_ref().map(|c| c.thumb == u).unwrap_or(false);
                 if is_cover && self.seed.is_none() {
-                    if let Ok(img) = image::load_from_memory(&bytes) {
+                    if let Some(img) = crate::net::decode_image(&bytes) {
                         self.set_seed(&img);
                     }
                 }
@@ -4627,6 +4667,6 @@ impl App {
         g.id = id;
         g.suka = suka;
         drop(g);
-        crate::ctl::tulis(&self.suka);
+        crate::ctl::write(&self.suka);
     }
 }

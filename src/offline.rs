@@ -78,15 +78,31 @@ fn lupakan(id: &str) {
 }
 
 pub fn berkas(id: &str) -> PathBuf {
-    dir().join(format!("{}.m4a", aman(id)))
+    dir().join(format!("{}.m4a", safe_name(id)))
 }
 
 /// Id video hanya berisi huruf/angka/-/_, tapi tetap disaring: nama berkas ini
 /// datang dari respons jaringan.
-fn aman(id: &str) -> String {
-    id.chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .collect()
+pub fn safe_file_name(id: &str) -> String {
+    let clean: String = id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if clean.is_empty() || clean.chars().all(|c| c == '.') {
+        "tanpa-id".into()
+    } else {
+        clean
+    }
+}
+
+fn safe_name(id: &str) -> String {
+    safe_file_name(id)
 }
 
 pub fn ada(id: &str) -> bool {
@@ -104,11 +120,15 @@ pub fn ukuran(id: &str) -> u64 {
 /// Tulis ke berkas sementara lalu ganti nama: lagu setengah jadi tidak pernah
 /// terlihat sebagai "sudah tersimpan".
 pub fn simpan(id: &str, bytes: &[u8]) -> anyhow::Result<()> {
+    crate::net::check_length(Some(bytes.len() as u64), crate::net::MAX_AUDIO_BYTES)?;
     let d = dir();
     std::fs::create_dir_all(&d)?;
-    let tmp = d.join(format!("{}.part", aman(id)));
+    let tmp = d.join(format!(".{}.{}.tmp", safe_name(id), std::process::id()));
     std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, berkas(id))?;
+    if let Err(e) = std::fs::rename(&tmp, berkas(id)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     Ok(())
 }
 
@@ -158,13 +178,13 @@ pub fn hapus_progres(id: &str) {
 // ------------------------------------------------------------ sampul
 
 pub fn sampul_berkas(id: &str) -> PathBuf {
-    dir().join(format!("{}.jpg", aman(id)))
+    dir().join(format!("{}.jpg", safe_name(id)))
 }
 
 /// Sampul ikut disimpan: tanpa ini daftar lagu offline tampil sebagai kotak
 /// kosong, dan saat diputar tanpa jaringan tidak ada gambar sama sekali.
 pub fn simpan_sampul(id: &str, bytes: &[u8]) -> bool {
-    if bytes.is_empty() {
+    if bytes.is_empty() || bytes.len() as u64 > crate::net::MAX_IMAGE_BYTES {
         return false;
     }
     if std::fs::create_dir_all(dir()).is_err() {
@@ -185,81 +205,126 @@ pub const AWALAN_LOKAL: &str = "lokal:";
 /// dan catat metadatanya. `total` 0 berarti server tidak memberi panjang isi;
 /// progresnya lalu hanya bisa ditaksir dari jumlah byte.
 pub fn simpan_aliran(
-    t: &crate::api::Track,
-    detik: f64,
+    track: &crate::api::Track,
+    seconds: f64,
     total: u64,
-    rd: &mut dyn std::io::Read,
-    sampul: Option<&[u8]>,
-    mut lapor: impl FnMut(f32),
+    reader: &mut dyn std::io::Read,
+    cover: Option<&[u8]>,
+    mut report: impl FnMut(f32),
 ) -> anyhow::Result<u64> {
     use std::io::Write;
-    let d = dir();
-    std::fs::create_dir_all(&d)?;
-    let tmp = d.join(format!("{}.part", aman(&t.id)));
-    let mut berkas_tulis = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut sudah: u64 = 0;
-    loop {
-        let n = match rd.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(e) => {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(e.into());
-            }
-        };
-        if let Err(e) = berkas_tulis.write_all(&buf[..n]) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e.into());
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+
+    let base_dir = dir();
+    std::fs::create_dir_all(&base_dir)?;
+    if total > crate::net::MAX_AUDIO_BYTES {
+        anyhow::bail!(
+            "ukuran unduhan {total} byte melewati batas {} byte",
+            crate::net::MAX_AUDIO_BYTES
+        );
+    }
+    let destination = berkas(&track.id);
+    let mut tmp = None;
+    let mut f = None;
+    for _ in 0..64 {
+        let n = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let candidate = base_dir.join(format!(
+            ".{}.{}.{}.part",
+            safe_name(&track.id),
+            std::process::id(),
+            n
+        ));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
-        sudah += n as u64;
-        if total > 0 {
-            lapor((sudah as f32 / total as f32).min(0.999));
+        match options.open(&candidate) {
+            Ok(file) => {
+                tmp = Some(candidate);
+                f = Some(std::io::BufWriter::new(file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
         }
     }
-    berkas_tulis.flush()?;
-    drop(berkas_tulis);
-    if sudah == 0 {
+    let tmp = tmp.ok_or_else(|| anyhow::anyhow!("tidak bisa membuat berkas unduhan"))?;
+    let mut writer =
+        f.ok_or_else(|| anyhow::anyhow!("tidak bisa membuka berkas unduhan"))?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut written: u64 = 0;
+    let result = (|| -> anyhow::Result<()> {
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            written = written.saturating_add(n as u64);
+            if written > crate::net::MAX_AUDIO_BYTES {
+                anyhow::bail!(
+                    "unduhan melewati batas {} byte",
+                    crate::net::MAX_AUDIO_BYTES
+                );
+            }
+            writer.write_all(&buf[..n])?;
+            if total > 0 {
+                report((written as f32 / total as f32).min(0.999));
+            }
+        }
+        writer.flush()?;
+        writer.get_ref().sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    drop(writer);
+    if written == 0 {
         let _ = std::fs::remove_file(&tmp);
         anyhow::bail!("aliran kosong");
     }
-    std::fs::rename(&tmp, berkas(&t.id))?;
-    let mut url = t.thumb.clone();
-    if let Some(b) = sampul {
-        if simpan_sampul(&t.id, b) {
-            url = format!("{AWALAN_LOKAL}{}", t.id);
+    std::fs::rename(&tmp, destination)?;
+    let mut url = track.thumb.clone();
+    if let Some(b) = cover {
+        if simpan_sampul(&track.id, b) {
+            url = format!("{AWALAN_LOKAL}{}", track.id);
         }
     }
     catat(Simpanan {
-        id: t.id.clone(),
-        judul: t.title.clone(),
-        artis: t.artist.clone(),
-        detik: if detik > 0.0 { detik } else { t.secs },
+        id: track.id.clone(),
+        judul: track.title.clone(),
+        artis: track.artist.clone(),
+        detik: if seconds > 0.0 { seconds } else { track.secs },
         sampul: url,
     });
-    Ok(sudah)
+    Ok(written)
 }
 
 /// Simpan audio + keterangannya sekaligus. `detik` diambil dari info stream
 /// (bukan dari teks durasi di kartu) karena itulah durasi yang dipakai pemutar.
 pub fn simpan_lagu(
-    t: &crate::api::Track,
-    detik: f64,
+    track: &crate::api::Track,
+    seconds: f64,
     bytes: &[u8],
-    sampul: Option<&[u8]>,
+    cover: Option<&[u8]>,
 ) -> anyhow::Result<()> {
-    simpan(&t.id, bytes)?;
-    let mut url = t.thumb.clone();
-    if let Some(b) = sampul {
-        if simpan_sampul(&t.id, b) {
-            url = format!("{AWALAN_LOKAL}{}", t.id);
+    simpan(&track.id, bytes)?;
+    let mut url = track.thumb.clone();
+    if let Some(b) = cover {
+        if simpan_sampul(&track.id, b) {
+            url = format!("{AWALAN_LOKAL}{}", track.id);
         }
     }
     catat(Simpanan {
-        id: t.id.clone(),
-        judul: t.title.clone(),
-        artis: t.artist.clone(),
-        detik: if detik > 0.0 { detik } else { t.secs },
+        id: track.id.clone(),
+        judul: track.title.clone(),
+        artis: track.artist.clone(),
+        detik: if seconds > 0.0 { seconds } else { track.secs },
         sampul: url,
     });
     Ok(())

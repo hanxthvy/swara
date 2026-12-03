@@ -194,7 +194,7 @@ fn jalankan_langsung(aksi: i32) -> bool {
                     let Ok(mut g) = sk.lock() else { return false };
                     g.id = t.id.clone();
                     g.suka = baru;
-                    crate::ctl::tulis(sk);
+                    crate::ctl::write(sk);
                 }
                 p.send(crate::worker::Job::Rate(t.id.clone(), baru));
             }
@@ -374,6 +374,11 @@ pub fn mulai_layanan_pemutaran() {
 /// Buka halaman login WebView. Hasilnya dibaca lewat [`baca_cookie`].
 pub fn buka_login() {
     panggil("com.hanxthvy.swara.Login", "buka");
+}
+
+/// Hapus cookie WebView dan berkas sesi lokal saat logout.
+pub fn logout_account() {
+    panggil("com.hanxthvy.swara.Login", "logout");
 }
 
 /// Cookie yang sudah ditulis halaman login, dalam bentuk header `Cookie`.

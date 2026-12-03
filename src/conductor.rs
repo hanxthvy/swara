@@ -182,15 +182,16 @@ pub fn spawn(
 /// Unduh lalu putar `t`, dan naikkan `seq` supaya UI (dan jembatan MPRIS) tahu
 /// lagu berganti. `false` kalau unduhan gagal.
 fn start(api: &Arc<Api>, remote: &Remote, shared: &Arc<Mutex<Cond>>, t: Track) -> bool {
-    // Kalau lagu ini sudah disiapkan (`prefetch`), tidak ada tunda jaringan.
-    let (s, a) = match api.take_ready(&t.id) {
-        Some(pair) => pair,
+    // Kalau metadata sudah disiapkan (`prefetch`), tidak ada tunda pencarian
+    // URL. Body audio tetap diambil sekarang, bukan saat prefetch.
+    let s = match api.take_ready(&t.id) {
+        Some(s) => s,
         None => {
             let Ok(s) = api.stream(&t.id) else { return false };
-            let a = api.fetch_audio_stream(&s.url, &t.id);
-            (s, a)
+            s
         }
     };
+    let a = api.fetch_audio_stream(&s.url, &t.id);
     remote.play(a, 0.0, s.dur);
     let next = {
         let mut g = shared.lock().unwrap();

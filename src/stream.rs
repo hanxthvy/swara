@@ -22,10 +22,11 @@ struct St {
 pub struct Buf {
     st: Mutex<St>,
     cv: Condvar,
+    limit: u64,
 }
 
 impl Buf {
-    pub fn new() -> Arc<Self> {
+    pub fn with_limit(limit: u64) -> Arc<Self> {
         Arc::new(Buf {
             st: Mutex::new(St {
                 data: Vec::new(),
@@ -33,14 +34,28 @@ impl Buf {
                 err: None,
             }),
             cv: Condvar::new(),
+            limit,
         })
     }
 
-    pub fn push(&self, b: &[u8]) {
+    pub fn new() -> Arc<Self> {
+        Self::with_limit(crate::net::MAX_AUDIO_BYTES)
+    }
+
+    /// Tambah data; false berarti anggaran terlampaui dan unduhan harus berhenti.
+    pub fn push(&self, b: &[u8]) -> bool {
         let mut g = self.st.lock().unwrap();
+        if g.data.len() as u64 + b.len() as u64 > self.limit {
+            g.err = Some(format!("audio melewati batas {} byte", self.limit));
+            g.done = true;
+            drop(g);
+            self.cv.notify_all();
+            return false;
+        }
         g.data.extend_from_slice(b);
         drop(g);
         self.cv.notify_all();
+        true
     }
 
     pub fn finish(&self) {
@@ -157,6 +172,9 @@ pub fn download(
         .name("unduh-audio".into())
         .spawn(move || {
             let run = || -> anyhow::Result<()> {
+                // Tag hanya dipakai untuk nama dump debug; nama file tidak boleh mengikuti
+                // id mentah dari jaringan.
+                let _ = tag;
                 let mut resp = client
                     .get(&url)
                     .header("User-Agent", ua)
@@ -167,11 +185,16 @@ pub fn download(
                 if !resp.status().is_success() && resp.status().as_u16() != 206 {
                     anyhow::bail!("stream http {}", resp.status());
                 }
+                crate::net::check_length(resp.content_length(), b2.limit)?;
                 let mut chunk = vec![0u8; 64 * 1024];
                 loop {
                     match resp.read(&mut chunk) {
                         Ok(0) => break,
-                        Ok(n) => b2.push(&chunk[..n]),
+                        Ok(n) => {
+                            if !b2.push(&chunk[..n]) {
+                                return Ok(());
+                            }
+                        }
                         Err(e) => {
                             b2.fail(format!("unduh terputus: {e}"));
                             return Ok(());
@@ -179,13 +202,6 @@ pub fn download(
                     }
                 }
                 b2.finish();
-                // SWARA_DUMP=1: simpan audio yang selesai diunduh, dipakai
-                // untuk mengukur sinkronisasi lirik (bandingkan rekaman output
-                // dengan isi file).
-                if std::env::var("SWARA_DUMP").is_ok() {
-                    let g = b2.st.lock().unwrap();
-                    let _ = std::fs::write(format!("/tmp/swara-dump-{tag}.m4a"), &g.data);
-                }
                 Ok(())
             };
             if let Err(e) = run() {

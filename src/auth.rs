@@ -9,16 +9,122 @@
 
 #[cfg(target_os = "linux")]
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
-#[cfg(target_os = "linux")]
-use anyhow::anyhow;
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use std::collections::BTreeMap;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(target_os = "linux")]
 type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
+
+static AUTH_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+
+/// Berkas sementara yang selalu dibersihkan, termasuk saat fungsi keluar
+/// lewat `?`. Cookie dan sesi adalah kredensial, jangan sampai tertinggal.
+struct TempFileGuard(Option<PathBuf>);
+
+impl TempFileGuard {
+    fn new(p: PathBuf) -> Self {
+        Self(Some(p))
+    }
+
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// Buat berkas baru mode 0600 tanpa mengikuti symlink. Nama unik per proses
+/// supaya dua impor/penyimpanan bersamaan tidak saling menimpa.
+fn create_private_file(
+    dir: &Path,
+    prefix: &str,
+) -> Result<(File, PathBuf, TempFileGuard)> {
+    std::fs::create_dir_all(dir)?;
+    for _ in 0..64 {
+        let n = AUTH_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let p = dir.join(format!(".{prefix}-{}-{n}.tmp", std::process::id()));
+        let mut options = OpenOptions::new();
+        options.write(true).read(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&p) {
+            Ok(f) => return Ok((f, p.clone(), TempFileGuard::new(p))),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    bail!("tidak bisa membuat berkas sementara di {}", dir.display())
+}
+
+/// Cookie yang benar-benar dipakai sesi YouTube. Jangan menyalin seluruh jar
+/// Google hanya untuk menghitung SAPISIDHASH.
+const SESSION_COOKIES: &[&str] = &[
+    "APISID",
+    "HSID",
+    "SSID",
+    "SAPISID",
+    "SID",
+    "SIDCC",
+    "LOGIN_INFO",
+    "__Secure-1PAPISID",
+    "__Secure-1PSID",
+    "__Secure-1PSIDTS",
+    "__Secure-1PSIDCC",
+    "__Secure-3PAPISID",
+    "__Secure-3PSID",
+    "__Secure-3PSIDTS",
+    "__Secure-3PSIDCC",
+    "__Secure-ROLLOUT_TOKEN",
+];
+
+pub fn is_session_cookie(name: &str) -> bool {
+    SESSION_COOKIES.contains(&name)
+}
+
+/// Domain cookie diizinkan hanya kalau persis induknya atau subdomain resminya.
+pub fn is_allowed_cookie_host(host: &str) -> bool {
+    let host = host.trim().trim_start_matches('.').to_ascii_lowercase();
+    ["youtube.com", "google.com"]
+        .iter()
+        .any(|parent| host == *parent || host.ends_with(&format!(".{parent}")))
+}
+
+pub fn filter_session(mut s: Session) -> Session {
+    s.cookies.retain(|k, _| is_session_cookie(k));
+    s
+}
+
+/// Ubah header `Cookie` menjadi jar minimum. Nama terakhir menang, nilai kosong
+/// dibuang, dan nilai yang mengandung `=` tetap utuh.
+pub fn parse_cookie_header(header: &str) -> BTreeMap<String, String> {
+    let mut jar = BTreeMap::new();
+    for kv in header.split(';') {
+        let Some((k, v)) = kv.trim().split_once('=') else {
+            continue;
+        };
+        let k = k.trim();
+        let v = v.trim();
+        if is_session_cookie(k) && !v.is_empty() {
+            jar.insert(k.to_string(), v.to_string());
+        }
+    }
+    jar
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Session {
@@ -96,6 +202,7 @@ pub fn candidates() -> Vec<PathBuf> {
 pub fn load() -> Option<Session> {
     let b = std::fs::read(cache_path()).ok()?;
     let s: Session = serde_json::from_slice(&b).ok()?;
+    let s = filter_session(s);
     if s.cookies.is_empty() {
         return None;
     }
@@ -104,15 +211,22 @@ pub fn load() -> Option<Session> {
 
 pub fn save(s: &Session) -> Result<()> {
     let p = cache_path();
-    if let Some(dir) = p.parent() {
-        std::fs::create_dir_all(dir)?;
+    let dir = p
+        .parent()
+        .ok_or_else(|| anyhow!("cache auth tidak punya direktori"))?;
+    std::fs::create_dir_all(dir)?;
+    let body = serde_json::to_vec(&filter_session(s.clone()))?;
+    let (mut file, tmp, guard) = create_private_file(dir, "auth")?;
+    file.write_all(&body)?;
+    file.sync_all()?;
+    drop(file);
+    // Sebelum mengganti sesi, pastikan direktori induknya bukan symlink.
+    let metadata = std::fs::symlink_metadata(dir)?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        bail!("direktori auth tidak aman: {}", dir.display());
     }
-    std::fs::write(&p, serde_json::to_vec(s)?)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
-    }
+    std::fs::rename(&tmp, &p)?;
+    guard.keep();
     Ok(())
 }
 
@@ -154,24 +268,26 @@ pub fn read_profile(dir: &Path) -> Result<BTreeMap<String, String>> {
         .into_iter()
         .find(|p| p.is_file())
         .ok_or_else(|| anyhow!("Cookies tidak ada di {}", dir.display()))?;
-    // Chromium memegang lock; salin ke berkas sementara.
-    // TMPDIR bisa menunjuk ke direktori milik pengguna lain (mis. sesi root),
-    // jadi salinan dibuat di cache milik pengguna sendiri.
-    let Some(tmpdir) = cache_path().parent().map(|p| p.to_path_buf()) else {
+    // Chromium memegang lock; salin ke berkas sementara. TMPDIR bisa menunjuk
+    // ke direktori milik pengguna lain (mis. sesi root), jadi salinan dibuat
+    // di cache milik pengguna sendiri, mode 0600. Guard membersihkan berkas
+    // bahkan kalau sqlite/parser gagal di tengah jalan.
+    let Some(cache_dir) = cache_path().parent().map(|p| p.to_path_buf()) else {
         bail!("cache swara tidak diketahui");
     };
-    std::fs::create_dir_all(&tmpdir)?;
-    let tmp = tmpdir.join(format!("cookies-{}.db", std::process::id()));
-    std::fs::copy(&db, &tmp).map_err(|e| anyhow!("salin {}: {e}", db.display()))?;
-    let con = rusqlite::Connection::open_with_flags(
+    let (mut destination, tmp, guard) = create_private_file(&cache_dir, "cookies")?;
+    let mut source = File::open(&db).map_err(|e| anyhow!("buka {}: {e}", db.display()))?;
+    std::io::copy(&mut source, &mut destination)
+        .map_err(|e| anyhow!("salin {}: {e}", db.display()))?;
+    drop(destination);
+    let connection = rusqlite::Connection::open_with_flags(
         &tmp,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
-    let mut stmt = con.prepare(
-        "select host_key, name, encrypted_value, value from cookies \
-         where host_key like '%youtube.com%' or host_key like '%google.com%'",
+    let mut statement = connection.prepare(
+        "select host_key, name, encrypted_value, value from cookies",
     )?;
-    let rows = stmt.query_map([], |r| {
+    let rows = statement.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
@@ -183,6 +299,11 @@ pub fn read_profile(dir: &Path) -> Result<BTreeMap<String, String>> {
     let mut jar: BTreeMap<String, (String, String)> = BTreeMap::new();
     for row in rows.flatten() {
         let (host, name, enc, plain) = row;
+        // Jangan simpan cookie pelacakan/preferensi atau host yang hanya
+        // kebetulan mengandung kata google/youtube.
+        if !is_allowed_cookie_host(&host) || !is_session_cookie(&name) {
+            continue;
+        }
         let value = if !plain.is_empty() {
             plain
         } else if enc.starts_with(b"v10") {
@@ -205,9 +326,9 @@ pub fn read_profile(dir: &Path) -> Result<BTreeMap<String, String>> {
             jar.insert(name, (host, value));
         }
     }
-    drop(stmt);
-    drop(con);
-    let _ = std::fs::remove_file(&tmp);
+    drop(statement);
+    drop(connection);
+    drop(guard);
     Ok(jar.into_iter().map(|(k, (_, v))| (k, v)).collect())
 }
 
@@ -239,14 +360,7 @@ pub fn import_any() -> Result<Session> {
 #[cfg(target_os = "android")]
 fn import_webview() -> Result<Session> {
     let header = crate::android_bridge::baca_cookie().unwrap_or_default();
-    let mut jar = BTreeMap::new();
-    for kv in header.split(';') {
-        if let Some((k, v)) = kv.trim().split_once('=') {
-            if !k.is_empty() {
-                jar.insert(k.to_string(), v.to_string());
-            }
-        }
-    }
+    let jar = parse_cookie_header(&header);
     if !(jar.contains_key("SAPISID") || jar.contains_key("__Secure-3PAPISID")) {
         crate::android_bridge::buka_login();
         if jar.is_empty() {

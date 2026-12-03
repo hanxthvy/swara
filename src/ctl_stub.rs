@@ -16,10 +16,10 @@ pub fn bersama() -> Bersama {
     Arc::new(Mutex::new(Keadaan::default()))
 }
 
-pub fn tulis(_k: &Bersama) {}
+pub fn write(_k: &Bersama) {}
 
 pub fn spawn(_pintu: crate::worker::Pintu, _k: Bersama) {}
 
-pub fn kirim(_cmd: &str) -> anyhow::Result<String> {
+pub fn send(_cmd: &str) -> anyhow::Result<String> {
     Err(anyhow::anyhow!("kendali luar hanya tersedia di Linux"))
 }

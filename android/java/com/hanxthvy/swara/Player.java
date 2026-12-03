@@ -195,8 +195,37 @@ public class Player {
      * Unduh sampul di thread sendiri lalu pasang ke sesi. Tanpa ini kartu
      * pemutar bawaan Android tampil kosong tanpa gambar.
      */
+    private static final int MAX_ART_BYTES = 8 * 1024 * 1024;
+
+    /** URL sampul hanya boleh HTTPS ke host gambar resmi, bukan file/LAN. */
+    private static boolean isSafeArtUrl(String url) {
+        try {
+            java.net.URI u = new java.net.URI(url);
+            if (!"https".equalsIgnoreCase(u.getScheme()) || u.getUserInfo() != null) {
+                return false;
+            }
+            if (u.getPort() != -1 && u.getPort() != 443) {
+                return false;
+            }
+            String h = u.getHost();
+            if (h == null) {
+                return false;
+            }
+            h = h.toLowerCase(java.util.Locale.ROOT);
+            String[] parents = {"ytimg.com", "ggpht.com", "googleusercontent.com", "gstatic.com"};
+            for (String parent : parents) {
+                if (h.equals(parent) || h.endsWith("." + parent)) {
+                    return true;
+                }
+            }
+        } catch (Throwable t) {
+            return false;
+        }
+        return false;
+    }
+
     private static void muatSeni(final String url) {
-        if (url == null || url.isEmpty()) {
+        if (url == null || url.isEmpty() || !isSafeArtUrl(url)) {
             return;
         }
         final Context ctx = app;
@@ -208,11 +237,22 @@ public class Player {
                     java.net.HttpURLConnection h = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
                     h.setConnectTimeout(6000);
                     h.setReadTimeout(8000);
+                    h.setInstanceFollowRedirects(false);
                     h.setRequestProperty("User-Agent", "Mozilla/5.0");
+                    if (h.getResponseCode() != 200) {
+                        return;
+                    }
+                    long length = h.getContentLengthLong();
+                    if (length > MAX_ART_BYTES) {
+                        return;
+                    }
                     java.io.InputStream in = h.getInputStream();
-                    byte[] isi = baca(in);
+                    byte[] data = readLimited(in, MAX_ART_BYTES);
                     in.close();
-                    bmp = android.graphics.BitmapFactory.decodeByteArray(isi, 0, isi.length);
+                    if (data.length > MAX_ART_BYTES) {
+                        return;
+                    }
+                    bmp = android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length);
                 } catch (Throwable e) {
                     bmp = null;
                 }
@@ -233,11 +273,14 @@ public class Player {
         t.start();
     }
 
-    private static byte[] baca(java.io.InputStream in) throws java.io.IOException {
+    private static byte[] readLimited(java.io.InputStream in, int limit) throws java.io.IOException {
         java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
         byte[] buf = new byte[8192];
         int n;
         while ((n = in.read(buf)) > 0) {
+            if (out.size() + n > limit) {
+                throw new java.io.IOException("sampul melewati batas " + limit + " byte");
+            }
             out.write(buf, 0, n);
         }
         return out.toByteArray();

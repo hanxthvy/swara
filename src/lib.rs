@@ -6,6 +6,7 @@
 
 pub mod api;
 pub mod auth;
+pub mod wake;
 #[cfg(target_os = "linux")]
 pub mod ctl;
 #[cfg(not(target_os = "linux"))]
@@ -15,6 +16,7 @@ pub mod ctl;
 pub mod bench;
 pub mod conductor;
 pub mod paths;
+pub mod net;
 pub mod offline;
 pub mod player;
 pub mod stream;
@@ -130,8 +132,21 @@ pub fn run_gui(launch: Launch) -> anyhow::Result<()> {
             #[cfg(not(target_os = "android"))]
             {
                 let ctx = cc.egui_ctx.clone();
+                let progress = snap.clone();
                 std::thread::spawn(move || loop {
-                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    // Saat memutar, posisi/lirik butuh detak; saat diam cukup
+                    // tunggu kejadian. Tidak ada lagi 2,5 bangun per detik
+                    // untuk jendela yang tidak melakukan apa-apa.
+                    let playing = progress
+                        .lock()
+                        .map(|p| p.playing)
+                        .unwrap_or(false);
+                    let interval = if playing {
+                        std::time::Duration::from_millis(400)
+                    } else {
+                        std::time::Duration::from_secs(3600)
+                    };
+                    crate::wake::wait(interval);
                     ctx.request_repaint();
                 });
             }

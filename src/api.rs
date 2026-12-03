@@ -90,8 +90,12 @@ pub struct Api {
     client: reqwest::blocking::Client,
     creds: Mutex<Option<Creds>>,
     session: Mutex<Option<Session>>,
-    /// Lagu berikutnya yang sudah disiapkan (URL + audio yang sedang turun).
-    pre: Mutex<std::collections::HashMap<String, (Stream, Arc<crate::stream::Buf>)>>,
+    /// Lagu berikutnya yang URL-nya sudah disiapkan. Body audio sengaja belum
+    /// diunduh: prefetch tidak boleh menghabiskan kuota/RAM untuk lagu yang
+    /// mungkin dilewati.
+    pre: Mutex<Option<(String, Stream)>>,
+    /// Batalkan hasil prefetch lama yang datang terlambat.
+    pre_gen: std::sync::atomic::AtomicU64,
 }
 
 fn cache_dir() -> PathBuf {
@@ -193,49 +197,97 @@ fn parse_dur(s: &str) -> f64 {
 
 impl Api {
     pub fn new() -> Self {
+        let redirect = reqwest::redirect::Policy::custom(|attempt| {
+            if crate::net::is_allowed_redirect(attempt.url()) {
+                attempt.follow()
+            } else {
+                attempt.error("redirect ke host tidak diizinkan")
+            }
+        });
+        // Jangan pernah fallback ke Client::new(): default-nya menerima
+        // redirect ke host lain tanpa pemeriksaan.
         let client = reqwest::blocking::Client::builder()
             .user_agent(UA_WEB)
             .timeout(Duration::from_secs(40))
+            .redirect(redirect)
             .build()
-            .unwrap_or_else(|_| reqwest::blocking::Client::new());
+            .expect("membangun klien HTTP");
         let cached = fs::read(cache_dir().join("creds.json"))
             .ok()
             .and_then(|b| serde_json::from_slice::<Creds>(&b).ok());
+        // Sesi lama mungkin dibuat sebelum cookie disaring; bersihkan saat
+        // dibaca supaya tidak membawa seluruh jar Google terus-menerus.
+        let session = auth::load().map(|mut s| {
+            s.cookies.retain(|k, _| auth::is_session_cookie(k));
+            s
+        });
         Api {
             client,
             creds: Mutex::new(cached),
-            session: Mutex::new(auth::load()),
-            pre: Mutex::new(std::collections::HashMap::new()),
+            session: Mutex::new(session),
+            pre: Mutex::new(None),
+            pre_gen: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
-    /// Ambil lagu yang sudah disiapkan (kalau ada) — membuat pindah lagu
-    /// terasa langsung.
-    pub fn take_ready(&self, id: &str) -> Option<(Stream, Arc<crate::stream::Buf>)> {
-        self.pre.lock().unwrap().remove(id)
+    /// Ambil metadata stream yang sudah disiapkan. Body audio baru diunduh
+    /// setelah benar-benar dipakai.
+    pub fn take_ready(&self, id: &str) -> Option<Stream> {
+        let mut pre = self.pre.lock().unwrap();
+        match pre.as_ref() {
+            Some((pre_id, _)) if pre_id == id => pre.take().map(|(_, s)| s),
+            _ => None,
+        }
     }
 
     pub fn ready(&self, id: &str) -> bool {
-        self.pre.lock().unwrap().contains_key(id)
+        self.pre
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|(pre_id, _)| pre_id == id)
     }
 
-    /// Siapkan satu lagu di latar: URL + audio yang langsung mengalir.
+    /// Siapkan URL lagu berikutnya tanpa mengunduh isi audionya.
     pub fn prefetch(self: &Arc<Self>, t: &Track) {
         if t.id.is_empty() || self.ready(&t.id) {
             return;
         }
-        // Satu lagu di depan saja; simpanan lama dibuang supaya tidak menumpuk.
-        self.pre.lock().unwrap().clear();
+        let generation = self
+            .pre_gen
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        *self.pre.lock().unwrap() = None;
         let api = self.clone();
         let id = t.id.clone();
         let _ = std::thread::Builder::new()
             .name("siapkan".into())
             .spawn(move || {
                 if let Ok(s) = api.stream(&id) {
-                    let b = api.fetch_audio_stream(&s.url, &id);
-                    api.pre.lock().unwrap().insert(id, (s, b));
+                    if api.pre_gen.load(std::sync::atomic::Ordering::SeqCst) != generation {
+                        return;
+                    }
+                    let mut pre = api.pre.lock().unwrap();
+                    if pre.is_none() {
+                        *pre = Some((id, s));
+                    }
                 }
             });
+    }
+
+    /// URL kosong hanya untuk pemutaran offline.
+    pub fn fetch_audio_stream(&self, url: &str, tag: &str) -> Arc<crate::stream::Buf> {
+        if let Err(e) = crate::net::validate_url(url, crate::net::UrlKind::Audio) {
+            let b = crate::stream::Buf::new();
+            b.fail(format!("URL audio ditolak: {e:#}"));
+            return b;
+        }
+        crate::stream::download(
+            self.client.clone(),
+            url.to_string(),
+            UA_VIS,
+            tag.to_string(),
+        )
     }
 
     fn creds(&self) -> Result<Creds> {
@@ -245,11 +297,12 @@ impl Api {
                 return Ok(c.clone());
             }
         }
-        let html = self
-            .client
-            .get("https://music.youtube.com/")
-            .send()?
-            .text()?;
+        let resp = self.client.get("https://music.youtube.com/").send()?;
+        if !resp.status().is_success() {
+            return Err(anyhow!("beranda http {}", resp.status()));
+        }
+        let b = crate::net::read_limited(resp, crate::net::MAX_HTML_BYTES)?;
+        let html = String::from_utf8_lossy(&b);
         let grab = |pat: &str| -> Option<String> {
             Regex::new(pat)
                 .unwrap()
@@ -299,7 +352,8 @@ impl Api {
         if !resp.status().is_success() {
             return Err(anyhow!("{} -> {}", ep, resp.status()));
         }
-        Ok(resp.json()?)
+        let b = crate::net::read_limited(resp, crate::net::MAX_JSON_BYTES)?;
+        crate::net::parse_json(&b, crate::net::MAX_JSON_BYTES)
     }
 
     pub fn search(&self, q: &str, limit: usize) -> Result<Vec<Track>> {
@@ -390,7 +444,7 @@ impl Api {
             "contentCheckOk": true,
             "racyCheckOk": true,
         });
-        let resp: Value = self
+        let resp = self
             .client
             .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
             .header("Content-Type", "application/json")
@@ -401,8 +455,12 @@ impl Api {
             .header("X-Goog-Api-Format-Version", "1")
             .header("Origin", "https://www.youtube.com")
             .json(&body)
-            .send()?
-            .json()?;
+            .send()?;
+        if !resp.status().is_success() {
+            return Err(anyhow!("player http {}", resp.status()));
+        }
+        let b = crate::net::read_limited(resp, crate::net::MAX_JSON_BYTES)?;
+        let resp: Value = crate::net::parse_json(&b, crate::net::MAX_JSON_BYTES)?;
 
         let status = resp
             .pointer("/playabilityStatus/status")
@@ -886,7 +944,11 @@ impl Api {
             .header("User-Agent", "swara/0.1 (local player)")
             .send()
             .ok()?;
-        let data: Value = resp.json().ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let b = crate::net::read_limited(resp, crate::net::MAX_JSON_BYTES).ok()?;
+        let data: Value = crate::net::parse_json(&b, crate::net::MAX_JSON_BYTES).ok()?;
         let arr = data.as_array()?;
         let mut best: Option<(f64, &Value)> = None;
         for c in arr {
@@ -940,6 +1002,7 @@ impl Api {
     /// Ambil audio utuh. Range `bytes=0-` wajib: tanpa Range googlevideo
     /// menahan laju ke ~40 KB/s dan koneksinya menggantung.
     pub fn fetch_audio(&self, url: &str) -> Result<Vec<u8>> {
+        crate::net::validate_url(url, crate::net::UrlKind::Audio)?;
         let resp = self
             .client
             .get(url)
@@ -951,7 +1014,8 @@ impl Api {
         if !resp.status().is_success() && resp.status().as_u16() != 206 {
             return Err(anyhow!("stream http {}", resp.status()));
         }
-        let bytes = resp.bytes()?.to_vec();
+        crate::net::check_length(resp.content_length(), crate::net::MAX_AUDIO_BYTES)?;
+        let bytes = crate::net::read_limited(resp, crate::net::MAX_AUDIO_BYTES)?;
         if bytes.len() < 4096 {
             return Err(anyhow!("audio terlalu kecil ({} B)", bytes.len()));
         }
@@ -965,6 +1029,7 @@ impl Api {
         &self,
         url: &str,
     ) -> Result<(Box<dyn std::io::Read + Send>, Option<u64>)> {
+        crate::net::validate_url(url, crate::net::UrlKind::Audio)?;
         let resp = self
             .client
             .get(url)
@@ -977,13 +1042,9 @@ impl Api {
             return Err(anyhow!("stream http {}", resp.status()));
         }
         let total = resp.content_length();
-        Ok((Box::new(resp), total))
-    }
-
-    /// Audio yang mengalir: unduhan jalan di latar, dekoder membaca sambil
-    /// menunggu. Bunyi mulai setelah beberapa ratus KB, bukan setelah file utuh.
-    pub fn fetch_audio_stream(&self, url: &str, tag: &str) -> Arc<crate::stream::Buf> {
-        crate::stream::download(self.client.clone(), url.to_string(), UA_VIS, tag.to_string())
+        crate::net::check_length(total, crate::net::MAX_AUDIO_BYTES)?;
+        let rd = crate::net::LimitedReader::new(resp, crate::net::MAX_AUDIO_BYTES);
+        Ok((Box::new(rd), total))
     }
 
     pub fn fetch_image(&self, url: &str) -> Result<Vec<u8>> {
@@ -995,8 +1056,13 @@ impl Api {
         if let Some(id) = url.strip_prefix(crate::offline::AWALAN_LOKAL) {
             return crate::offline::baca_sampul(id).ok_or_else(|| anyhow!("sampul lokal hilang"));
         }
+        crate::net::validate_url(url, crate::net::UrlKind::Image)?;
         let resp = self.client.get(url).send()?;
-        Ok(resp.bytes()?.to_vec())
+        if !resp.status().is_success() {
+            return Err(anyhow!("gambar http {}", resp.status()));
+        }
+        crate::net::check_length(resp.content_length(), crate::net::MAX_IMAGE_BYTES)?;
+        crate::net::read_limited(resp, crate::net::MAX_IMAGE_BYTES)
     }
 }
 
@@ -1035,6 +1101,8 @@ impl Api {
 
     pub fn logout(&self) {
         auth::clear();
+        #[cfg(target_os = "android")]
+        crate::android_bridge::logout_account();
         *self.session.lock().unwrap() = None;
     }
 
@@ -1055,12 +1123,15 @@ impl Api {
         for (k, v) in auth::auth_headers(s) {
             req = req.header(k, v);
         }
-        let resp: Value = req
+        let resp = req
             .json(&json!({"context": Self::ctx_remix(&c)}))
             .send()
-            .ok()?
-            .json()
             .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let b = crate::net::read_limited(resp, crate::net::MAX_JSON_BYTES).ok()?;
+        let resp: Value = crate::net::parse_json(&b, crate::net::MAX_JSON_BYTES).ok()?;
         // Aktifkan akun: nama tampilan ada di activeAccountHeaderRenderer.
         fn find_name(v: &Value) -> Option<String> {
             if let Value::Object(m) = v {

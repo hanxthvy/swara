@@ -96,7 +96,7 @@ fn main() -> anyhow::Result<()> {
     // pill notch). Mencetak balasan JSON satu baris.
     if let Some(i) = args.iter().position(|a| a == "--ctl") {
         let cmd = args.get(i + 1).cloned().unwrap_or_else(|| "state".into());
-        match swara::ctl::kirim(&cmd) {
+        match swara::ctl::send(&cmd) {
             Ok(j) => println!("{j}"),
             Err(e) => {
                 println!("{e:#}");

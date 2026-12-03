@@ -38,8 +38,29 @@ public class Login extends Activity {
         web.getSettings().setLoadWithOverviewMode(true);
         web.getSettings().setUseWideViewPort(true);
         CookieManager.getInstance().setAcceptCookie(true);
-        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView v, String url) {
+                try {
+                    java.net.URI u = new java.net.URI(url);
+                    String h = u.getHost();
+                    if (!"https".equalsIgnoreCase(u.getScheme()) || h == null) {
+                        return true;
+                    }
+                    h = h.toLowerCase(java.util.Locale.ROOT);
+                    if (h.equals("google.com") || h.endsWith(".google.com")
+                            || h.equals("youtube.com") || h.endsWith(".youtube.com")
+                            || h.equals("gstatic.com") || h.endsWith(".gstatic.com")
+                            || h.equals("googleusercontent.com")
+                            || h.endsWith(".googleusercontent.com")) {
+                        return false;
+                    }
+                } catch (Throwable t) {
+                    return true;
+                }
+                return true;
+            }
+
             @Override
             public void onPageFinished(WebView v, String url) {
                 catat();
@@ -62,8 +83,10 @@ public class Login extends Activity {
                 c = c.isEmpty() ? a : c + "; " + a;
             }
             File f = new File(getFilesDir(), "cookies.txt");
-            FileOutputStream o = new FileOutputStream(f);
+            FileOutputStream o = new FileOutputStream(f, false);
             o.write(c.getBytes("UTF-8"));
+            o.flush();
+            o.getFD().sync();
             o.close();
         } catch (Exception e) {
             // biarkan: kalau gagal, Rust menganggap belum ada sesi
@@ -91,5 +114,31 @@ public class Login extends Activity {
     protected void onPause() {
         super.onPause();
         catat();
+    }
+
+    /** Hapus sesi lokal dan cookie WebView saat pengguna keluar. */
+    public static void logout(Context ctx) {
+        try {
+            File f = new File(ctx.getFilesDir(), "cookies.txt");
+            if (f.exists()) {
+                f.delete();
+            }
+            CookieManager cm = CookieManager.getInstance();
+            cm.removeAllCookies(null);
+            cm.flush();
+        } catch (Throwable t) {
+            // tidak ada yang bisa dilakukan dari sini
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (web != null) {
+            web.stopLoading();
+            web.setWebViewClient(null);
+            web.destroy();
+            web = null;
+        }
+        super.onDestroy();
     }
 }
