@@ -1240,17 +1240,23 @@ impl App {
 
     fn chip(&self, ui: &mut Ui, label: &str, selected: bool) -> Response {
         let s = self.scheme;
-        let (bg, fg) = if selected {
-            (s.on_surface, s.surface)
+        // Pil kaca: tanpa isi saat biasa (hanya garis rambut), putih penuh
+        // saat terpilih.
+        let (bg, fg, stroke) = if selected {
+            (s.on_surface, s.surface, Stroke::NONE)
         } else {
-            (s.surface_high, s.on_surface)
+            (
+                s.on_surface.gamma_multiply(0.06),
+                s.on_surface,
+                Stroke::new(1.0, s.outline_variant),
+            )
         };
         ui.add(
             egui::Button::new(ts::title_m(label, fg).size(13.0))
                 .fill(bg)
-                .stroke(Stroke::NONE)
-                .rounding(Rounding::same(16.0))
-                .min_size(vec2(0.0, 32.0)),
+                .stroke(stroke)
+                .rounding(Rounding::same(17.0))
+                .min_size(vec2(0.0, 34.0)),
         )
     }
 
@@ -1335,13 +1341,13 @@ impl App {
             pos2(track.left() + track.width() * frac, track.max.y),
         );
         ui.painter()
-            .rect_filled(filled, Rounding::same(2.0), s.primary);
+            .rect_filled(filled, Rounding::same(2.0), s.accent);
         let t = ui
             .ctx()
             .animate_bool_with_time(resp.id.with("thumb"), resp.hovered() || resp.dragged(), 0.1);
         if t > 0.01 {
             ui.painter()
-                .circle_filled(pos2(filled.right(), cy), 6.0 * t, s.primary);
+                .circle_filled(pos2(filled.right(), cy), 6.0 * t, s.accent);
         }
         let mut out = None;
         if (resp.dragged() || resp.clicked()) && dur > 0.0 {
@@ -1374,12 +1380,12 @@ impl App {
             pos2(track.left() + track.width() * vol, track.max.y),
         );
         ui.painter()
-            .rect_filled(filled, Rounding::same(2.0), s.on_surface_variant);
+            .rect_filled(filled, Rounding::same(2.0), s.accent);
         if resp.hovered() || resp.dragged() {
             ui.painter().circle_filled(
                 pos2(filled.right(), cy),
                 5.0,
-                s.on_surface_variant,
+                s.accent,
             );
         }
         if resp.dragged() || resp.clicked() {
@@ -1430,11 +1436,11 @@ impl App {
         }
         if playing_this {
             ui.painter()
-                .rect_filled(rect, Rounding::same(shape::ROW), s.surface_high);
+                .rect_filled(rect, Rounding::same(10.0), s.surface_high);
         } else if resp.hovered() {
             ui.painter().rect_filled(
                 rect,
-                Rounding::same(shape::ROW),
+                Rounding::same(10.0),
                 s.on_surface.gamma_multiply(0.06),
             );
         }
@@ -1474,7 +1480,7 @@ impl App {
             Align2::LEFT_CENTER,
             pas(ui.ctx(), &t.title, text_w, 14.0),
             FontId::proportional(14.0),
-            s.on_surface,
+            if playing_this { s.accent } else { s.on_surface },
         );
         ui.painter().text(
             pos2(x, mid + 10.0),
@@ -1497,13 +1503,12 @@ impl App {
     }
 
 
-    /// Kartu album: wadah `#181818` radius 8 dengan padding 8, sampul radius 6,
-    /// judul 14 tebal + sub 12 redup. Satu kotak tetap (w × w+76), tidak ada
-    /// ruang tambahan yang bisa menggeser kartu lain di barisnya.
+    /// Kartu sampul polos: tanpa kotak latar, sudut sampul 14, dan tombol
+    /// putar putih yang melayang naik saat kursor mendekat.
     fn card(&mut self, ui: &mut Ui, card: &Card, w: f32) {
         let s = self.scheme;
         let ctx = ui.ctx().clone();
-        let tinggi = w + 76.0;
+        let tinggi = w + 64.0;
         let (wadah, resp) = ui.allocate_exact_size(vec2(w, tinggi), Sense::click());
         let lihat = ui.is_rect_visible(wadah);
         if lihat {
@@ -1514,23 +1519,14 @@ impl App {
         } else {
             None
         };
+        let rect = Rect::from_min_size(wadah.min, vec2(w, w));
+        let rad = 14.0;
         ui.painter()
-            .rect_filled(wadah, Rounding::same(shape::CARD), s.surface_low);
-        if resp.hovered() {
-            ui.painter()
-                .rect_filled(wadah, Rounding::same(shape::CARD), s.surface_highest);
-        }
-        let pad = 8.0;
-        let rect = Rect::from_min_size(
-            pos2(wadah.left() + pad, wadah.top() + pad),
-            vec2(w - pad * 2.0, w - pad * 2.0),
-        );
-        ui.painter()
-            .rect_filled(rect, Rounding::same(shape::RAD_CARD), s.surface_high);
+            .rect_filled(rect, Rounding::same(rad), s.surface_high);
         if let Some(t) = tex {
             egui::Image::new((t.id(), t.size_vec2()))
                 .fit_to_exact_size(rect.size())
-                .rounding(Rounding::same(shape::RAD_CARD))
+                .rounding(Rounding::same(rad))
                 .paint_at(ui, rect);
         } else if !card.thumb.is_empty() {
             let tt = ui.input(|i| i.time) as f32;
@@ -1541,34 +1537,43 @@ impl App {
                 s.on_surface.gamma_multiply(a),
             );
         }
-        if resp.hovered() {
-            let c = pos2(rect.right() - 24.0, rect.bottom() - 24.0);
-            ui.painter().circle_filled(c, 20.0, Color32::WHITE);
+        let t = ctx.animate_bool_with_time(resp.id.with("hov"), resp.hovered(), 0.14);
+        if t > 0.001 {
+            ui.painter().rect_filled(
+                rect,
+                Rounding::same(rad),
+                Color32::from_black_alpha((60.0 * t) as u8),
+            );
+            let c = pos2(rect.right() - 26.0, rect.bottom() - 26.0 + (1.0 - t) * 8.0);
+            ui.painter().circle_filled(c, 23.0, Color32::from_black_alpha(120));
+            ui.painter()
+                .circle_filled(c, 21.0, Color32::from_white_alpha((255.0 * t) as u8));
             draw_icon(
                 ui.painter(),
                 Icon::Play,
                 Rect::from_center_size(c, vec2(16.0, 16.0)),
-                s.on_primary,
+                s.on_primary.gamma_multiply(t),
             );
+        }
+        if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if resp.clicked() {
             self.open_card(card);
         }
-        // Teks di dalam padding wadah, tidak menembus tepi.
-        let lebar_teks = (w - pad * 2.0).max(40.0);
         ui.painter().text(
-            pos2(wadah.left() + pad + 2.0, rect.bottom() + 18.0),
+            pos2(wadah.left() + 2.0, rect.bottom() + 20.0),
             Align2::LEFT_CENTER,
-            pas(ui.ctx(), &card.title, lebar_teks, 14.0),
-            FontId::proportional(14.0),
-            s.on_surface,
+            pas(ui.ctx(), &card.title, w - 4.0, 13.5),
+            FontId::proportional(13.5),
+            if resp.hovered() { Color32::WHITE } else { s.on_surface },
         );
+        let sub = card.sub.split('•').take(2).collect::<Vec<_>>().join("•");
         ui.painter().text(
-            pos2(wadah.left() + pad + 2.0, rect.bottom() + 38.0),
+            pos2(wadah.left() + 2.0, rect.bottom() + 40.0),
             Align2::LEFT_CENTER,
-            pas(ui.ctx(), &card.sub, lebar_teks, 12.0),
-            FontId::proportional(12.0),
+            pas(ui.ctx(), sub.trim(), w - 4.0, 11.5),
+            FontId::proportional(11.5),
             s.on_surface_variant,
         );
     }
@@ -1580,9 +1585,9 @@ impl App {
     /// `hero` memperbesar kartu baris pertama: momen editorial khas Expressive.
     fn card_grid_sized(&mut self, ui: &mut Ui, items: &[Card], compact: bool, hero: bool) {
         let avail = ui.available_width();
-        let gap = 16.0;
-        let target = if compact { 128.0 } else { 172.0 };
-        let max_cols = if compact { 3 } else { 6 };
+        let gap = 20.0;
+        let target = if compact { 128.0 } else { 190.0 };
+        let max_cols = if compact { 3 } else { 5 };
         let cols = (((avail + gap) / (target + gap)).floor() as usize)
             .clamp(1, max_cols)
             .min(items.len().max(1));
@@ -1677,18 +1682,20 @@ impl App {
         let w = ctx.screen_rect().width();
         // Breakpoint tetap seperti sebelumnya; yang berubah hanya geometri.
         let narrow = w < 1312.0;
-        let side_w = if narrow { 88.0 } else { 240.0 };
+        let side_w = if narrow { 88.0 } else { 236.0 };
 
-        // Bilah pemutar menempel di dasar: 90 px, garis 1 px di tepi atas.
+        latar_aurora(ctx, &s);
+
+        // Bilah pemutar mengapung: panel transparan setinggi dok + margin,
+        // dock-nya sendiri digambar membulat di dalam `play_bar`.
         if self.current.is_some() {
             egui::TopBottomPanel::bottom("bar")
                 .resizable(false)
-                .exact_height(90.0)
+                .exact_height(96.0)
                 .frame(
                     egui::Frame::none()
-                        .fill(s.surface_low)
-                        .stroke(egui::Stroke::new(1.0, s.outline_variant))
-                        .inner_margin(egui::Margin::symmetric(16.0, 0.0)),
+                        .fill(Color32::TRANSPARENT)
+                        .inner_margin(egui::Margin::symmetric(16.0, 6.0)),
                 )
                 .show(ctx, |ui| self.play_bar(ui, w));
         }
@@ -1698,41 +1705,41 @@ impl App {
             .exact_width(side_w)
             .frame(
                 egui::Frame::none()
-                    .fill(s.surface_low)
-                    .inner_margin(egui::Margin::symmetric(12.0, 8.0)),
+                    .fill(Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::symmetric(12.0, 10.0)),
             )
             .show(ctx, |ui| self.side_nav(ui, narrow));
 
         egui::TopBottomPanel::top("top")
             .resizable(false)
-            .exact_height(64.0)
+            .exact_height(68.0)
             .frame(
                 egui::Frame::none()
-                    .fill(s.surface)
-                    .inner_margin(egui::Margin::symmetric(24.0, 10.0)),
+                    .fill(Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::symmetric(24.0, 12.0)),
             )
             .show(ctx, |ui| self.top_bar(ui));
 
-        // Panel kanan 384 px, berhenti di atas bilah pemutar.
+        // Panel kanan mengapung sebagai kartu terpisah, berhenti di atas dok.
         if self.show_queue {
             let qw = if narrow { (w * 0.42).clamp(300.0, 384.0) } else { 384.0 };
             egui::SidePanel::right("queue")
                 .resizable(false)
-                .exact_width(qw)
+                .exact_width(qw + 16.0)
                 .frame(
                     egui::Frame::none()
-                        .fill(s.surface_low)
-                        .inner_margin(egui::Margin::symmetric(20.0, 16.0)),
+                        .fill(Color32::TRANSPARENT)
+                        .inner_margin(egui::Margin::symmetric(8.0, 8.0)),
                 )
                 .show(ctx, |ui| self.queue_panel(ui));
         }
 
         egui::CentralPanel::default()
             .frame(
-                egui::Frame::none().fill(s.surface).inner_margin(egui::Margin {
+                egui::Frame::none().fill(Color32::TRANSPARENT).inner_margin(egui::Margin {
                     left: 24.0,
                     right: 24.0,
-                    top: 8.0,
+                    top: 4.0,
                     bottom: 8.0,
                 }),
             )
@@ -1768,6 +1775,46 @@ impl App {
 }
 
 // ------------------------------------------------------------------ util
+
+/// Campur dua warna (0..1).
+fn campur(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+}
+
+/// Latar "aurora": gradasi vertikal dari hue aksen ke dasar, plus dua pijar
+/// lembut di sudut. Digambar di layer background sebelum panel apa pun.
+fn latar_aurora(ctx: &egui::Context, s: &theme::Scheme) {
+    let p = ctx.layer_painter(egui::LayerId::background());
+    aurora_rect(&p, ctx.screen_rect(), s);
+}
+
+/// Versi bebas-latar: gradasi vertikal hue aksen ke dasar di dalam `r`.
+fn aurora_rect(p: &egui::Painter, r: Rect, s: &theme::Scheme) {
+    let atas = campur(s.surface, s.accent, 0.14);
+    let bawah = s.surface;
+    let mut m = egui::Mesh::default();
+    m.colored_vertex(r.left_top(), atas);
+    m.colored_vertex(r.right_top(), atas);
+    m.colored_vertex(r.right_bottom(), bawah);
+    m.colored_vertex(r.left_bottom(), bawah);
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(0, 2, 3);
+    p.add(egui::Shape::mesh(m));
+    // Pijar: tumpukan lingkaran tipis, makin kecil makin kuat.
+    for (cx, cy, rad) in [
+        (r.right() - 80.0, r.top() + 40.0, 420.0_f32),
+        (r.left() + 300.0, r.bottom() - 40.0, 380.0_f32),
+    ] {
+        let pusat = pos2(cx, cy);
+        for i in 0..5 {
+            let rr = rad * (1.0 - i as f32 * 0.17);
+            let c = campur(s.surface, s.accent, 0.018);
+            p.circle_filled(pusat, rr, c);
+        }
+    }
+}
 
 /// Ikon di panel bawah ponsel: digambar dengan painter, label di bawahnya.
 fn nav_item(

@@ -8,29 +8,38 @@ impl App {
     fn side_item(&mut self, ui: &mut Ui, t: Tab, active: bool, narrow: bool) -> Response {
         let s = self.scheme;
         let w = ui.available_width();
-        let (rect, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, 42.0), Sense::click());
         let pill = if narrow {
-            Rect::from_center_size(rect.center(), vec2(w.min(56.0), 40.0))
+            Rect::from_center_size(rect.center(), vec2(w.min(56.0), 42.0))
         } else {
-            Rect::from_center_size(rect.center(), vec2(w, 40.0))
+            Rect::from_center_size(rect.center(), vec2(w, 42.0))
         };
         if active {
             ui.painter()
-                .rect_filled(pill, Rounding::same(shape::ROW), s.surface_highest);
+                .rect_filled(pill, Rounding::same(12.0), s.accent_dim);
         } else if resp.hovered() {
             ui.painter().rect_filled(
                 pill,
-                Rounding::same(shape::ROW),
+                Rounding::same(12.0),
                 s.on_surface.gamma_multiply(0.06),
             );
         }
+        if active && !narrow {
+            // Penanda kiri tipis: warna saja kurang terbaca di layar gelap.
+            ui.painter().rect_filled(
+                Rect::from_center_size(pos2(pill.left() + 5.0, pill.center().y), vec2(3.0, 18.0)),
+                Rounding::same(1.5),
+                s.accent,
+            );
+        }
         let fg = if active { s.on_surface } else { s.on_surface_variant };
+        let ikon_c = if active { s.accent } else { s.on_surface_variant };
         if narrow {
             draw_icon(
                 ui.painter(),
                 t.icon(),
                 Rect::from_center_size(pill.center(), vec2(22.0, 22.0)),
-                fg,
+                ikon_c,
             );
         } else {
             draw_icon(
@@ -40,13 +49,13 @@ impl App {
                     pos2(pill.left() + 22.0, pill.center().y - 11.0),
                     vec2(22.0, 22.0),
                 ),
-                fg,
+                ikon_c,
             );
             ui.painter().text(
-                pos2(pill.left() + 46.0, pill.center().y),
+                pos2(pill.left() + 48.0, pill.center().y),
                 Align2::LEFT_CENTER,
                 t.label(),
-                FontId::proportional(14.0),
+                FontId::proportional(14.5),
                 fg,
             );
         }
@@ -60,44 +69,41 @@ impl App {
     pub(super) fn side_nav(&mut self, ui: &mut Ui, narrow: bool) {
         let s = self.scheme;
 
-        // Logo lingkaran putih 32 px + wordmark, blok 76 px sampai baris nav.
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
-        let cx = if narrow { r.center().x } else { r.left() + 16.0 };
-        ui.painter().circle_filled(pos2(cx, r.center().y), 16.0, Color32::WHITE);
+        // Merek: kotak membulat beraksen + wordmark, blok 64 px.
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::hover());
+        let cx = if narrow { r.center().x } else { r.left() + 18.0 };
+        let mark = Rect::from_center_size(pos2(cx, r.center().y), vec2(34.0, 34.0));
+        ui.painter()
+            .rect_filled(mark, Rounding::same(11.0), s.accent);
         draw_icon(
             ui.painter(),
             Icon::Logo,
-            Rect::from_center_size(pos2(cx, r.center().y), vec2(18.0, 18.0)),
+            Rect::from_center_size(mark.center(), vec2(18.0, 18.0)),
             s.on_primary,
         );
         if !narrow {
-            // Nama aplikasi di samping logo: tanpa ini sidebar terasa kosong.
-            let mut teks = "swara".to_string();
-            if let Some(c) = teks.get_mut(0..1) {
-                let _ = c;
-            }
             ui.painter().text(
-                pos2(r.left() + 44.0, r.center().y),
+                pos2(r.left() + 46.0, r.center().y),
                 Align2::LEFT_CENTER,
-                teks,
-                FontId::proportional(18.0),
+                "swara",
+                FontId::proportional(19.0),
                 s.on_surface,
             );
         }
-        ui.add_space(8.0);
+        ui.add_space(12.0);
 
         for t in [Tab::Home, Tab::Cari, Tab::Koleksi] {
             let active = self.tab == t;
             if self.side_item(ui, t, active, narrow).clicked() {
                 self.goto(t);
             }
-            ui.add_space(2.0);
+            ui.add_space(4.0);
         }
 
         if !narrow {
-            ui.add_space(24.0);
+            ui.add_space(26.0);
             ui.label(ts::label("Pustaka", s.on_surface_variant));
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             if self.lib_item(ui, "Lagu disukai").clicked() {
                 self.koleksi = None;
                 self.view = View::Collection;
@@ -221,22 +227,23 @@ impl App {
         let mut submit = false;
 
         let sisa = (full.width() - 210.0).max(160.0);
-        let field_w = 420.0_f32.min(sisa);
+        let field_w = 440.0_f32.min(sisa);
         let pill = Rect::from_min_size(
-            pos2(full.left(), full.center().y - 22.0),
-            vec2(field_w, 44.0),
+            pos2(full.left(), full.center().y - 23.0),
+            vec2(field_w, 46.0),
         );
         let garis = if self.search_focus {
-            s.outline
+            s.accent
         } else {
-            s.surface_high
+            s.outline_variant
         };
         ui.painter()
-            .rect_filled(pill, Rounding::same(22.0), s.surface_high);
-        if self.search_focus {
-            ui.painter()
-                .rect_stroke(pill, Rounding::same(22.0), egui::Stroke::new(1.0, garis));
-        }
+            .rect_filled(pill, Rounding::same(14.0), s.surface_high);
+        ui.painter().rect_stroke(
+            pill,
+            Rounding::same(14.0),
+            egui::Stroke::new(1.0, garis),
+        );
         draw_icon(
             ui.painter(),
             Icon::Search,
@@ -277,49 +284,32 @@ impl App {
             submit = true;
         }
 
-        // ---- kanan: avatar 34 di ujung, ikon 18 berjarak 46 px
+        // ---- kanan: satu kapsul berisi tema / antrean / lirik
         let cy = full.center().y;
-        let avatar = Rect::from_center_size(pos2(full.right() - 17.0, cy), vec2(34.0, 34.0));
-        let logged = self.logged.clone();
-        let mut keluar = false;
-        let mut masuk = false;
-        let av = ui.interact(avatar, egui::Id::new("tb-avatar"), Sense::click());
-        ui.painter()
-            .circle_filled(avatar.center(), 17.0, s.surface_highest);
-        ui.painter().text(
-            avatar.center(),
-            Align2::CENTER_CENTER,
-            logged
-                .as_ref()
-                .map(|n| n.chars().next().unwrap_or('?').to_uppercase().to_string())
-                .unwrap_or_else(|| "?".into()),
-            FontId::proportional(13.0),
-            if logged.is_some() {
-                s.on_surface
-            } else {
-                s.on_surface_variant
-            },
+        let caps = Rect::from_min_max(
+            pos2(full.right() - 148.0, cy - 20.0),
+            pos2(full.right(), cy + 20.0),
         );
-        if av.clicked() {
-            if logged.is_some() {
-                keluar = true;
-            } else {
-                masuk = true;
-            }
-        }
-
-        let mut ikon = |id: &str, offset: f32, icon: Icon, aktif: bool| -> bool {
-            let r = Rect::from_center_size(pos2(full.right() - offset, cy), vec2(19.0, 19.0));
+        ui.painter()
+            .rect_filled(caps, Rounding::same(20.0), s.surface_high);
+        ui.painter().rect_stroke(
+            caps,
+            Rounding::same(20.0),
+            egui::Stroke::new(1.0, s.outline_variant),
+        );
+        let mut ikon = |id: &str, k: f32, icon: Icon, aktif: bool| -> bool {
+            let c = pos2(caps.left() + 28.0 + k * 44.0, cy);
+            let r = Rect::from_center_size(c, vec2(19.0, 19.0));
             let hit = ui.interact(r.expand(10.0), egui::Id::new(id), Sense::click());
             if hit.hovered() {
                 ui.painter()
-                    .circle_filled(r.center(), 17.0, s.on_surface.gamma_multiply(0.08));
+                    .circle_filled(c, 17.0, s.on_surface.gamma_multiply(0.10));
             }
             draw_ikon(
                 ui.painter(),
                 icon,
                 r,
-                if aktif { s.on_surface } else { s.on_surface_variant },
+                if aktif { s.accent } else { s.on_surface_variant },
                 aktif,
             );
             if hit.hovered() {
@@ -327,9 +317,9 @@ impl App {
             }
             hit.clicked()
         };
-        let tema = ikon("tb-tema", 168.0, Icon::Theme, false);
-        let antrean = ikon("tb-queue", 122.0, Icon::Queue, self.show_queue && !self.show_lyrics);
-        let lirik = ikon("tb-lyrics", 76.0, Icon::Lyrics, self.show_queue && self.show_lyrics);
+        let tema = ikon("tb-tema", 0.0, Icon::Theme, false);
+        let antrean = ikon("tb-queue", 1.0, Icon::Queue, self.show_queue && !self.show_lyrics);
+        let lirik = ikon("tb-lyrics", 2.0, Icon::Lyrics, self.show_queue && self.show_lyrics);
         if tema {
             self.scheme = theme::scheme(!s.dark, self.seed);
         }
@@ -354,15 +344,6 @@ impl App {
             self.last_error = None;
             self.tab = Tab::Cari;
             self.worker.send(Job::Search(self.query.clone()));
-        }
-        if keluar {
-            self.worker.send(Job::Logout);
-            self.logged = None;
-            self.toast("keluar dari akun");
-        }
-        if masuk {
-            self.toast("membaca sesi YouTube dari Chromium, tanpa kata sandi");
-            self.worker.send(Job::Login);
         }
     }
 
@@ -399,18 +380,26 @@ impl App {
         let full = ui.max_rect();
         let mid = full.center().y;
         let pos_now = self.drag_pos.unwrap_or(self.progress.pos);
-
-        // ---- kiri: sampul 56, judul 14, artis 11.5
-        let art = Rect::from_min_size(pos2(full.left() + 16.0, mid - 28.0), vec2(56.0, 56.0));
+        // Dok mengapung: kotak membulat dengan garis rambut di atas latar aurora.
         ui.painter()
-            .rect_filled(art, Rounding::same(shape::RAD_THUMB), s.surface_high);
+            .rect_filled(full, Rounding::same(20.0), s.surface_low);
+        ui.painter().rect_stroke(
+            full,
+            Rounding::same(20.0),
+            egui::Stroke::new(1.0, s.outline_variant),
+        );
+
+        // ---- kiri: sampul 52, judul 14, artis 11.5
+        let art = Rect::from_min_size(pos2(full.left() + 16.0, mid - 26.0), vec2(52.0, 52.0));
+        ui.painter()
+            .rect_filled(art, Rounding::same(10.0), s.surface_high);
         if let Some(t) = cover {
             egui::Image::new((t.id(), t.size_vec2()))
-                .fit_to_exact_size(vec2(56.0, 56.0))
-                .rounding(Rounding::same(shape::RAD_THUMB))
+                .fit_to_exact_size(vec2(52.0, 52.0))
+                .rounding(Rounding::same(10.0))
                 .paint_at(ui, art);
         }
-        let tx = art.right() + 12.0;
+        let tx = art.right() + 14.0;
         // Ruang teks dibatasi supaya judul tidak pernah menembus transport.
         let ruang = (full.width() * 0.26).clamp(110.0, 240.0);
         let (title, artist) = match &track {
@@ -496,7 +485,7 @@ impl App {
 
         // ---- durasi: track 440 px di tengah bawah, waktu di kedua ujung
         let lebar_track = 440.0_f32.min(full.width() * 0.42);
-        let ty = full.top() + 66.0;
+        let ty = full.top() + 64.0;
         let track_rect = Rect::from_center_size(pos2(cx, ty), vec2(lebar_track, 3.0));
         ui.painter()
             .rect_filled(track_rect, Rounding::same(1.5), s.outline);
@@ -508,7 +497,7 @@ impl App {
                     pos2(track_rect.left() + track_rect.width() * f, track_rect.bottom()),
                 ),
                 Rounding::same(1.5),
-                Color32::WHITE,
+                s.accent,
             );
         }
         let hit = ui.interact(
@@ -619,39 +608,55 @@ impl App {
     /// Panel kanan: antrean atau lirik, dengan tab bergaris bawah.
     pub(super) fn queue_panel(&mut self, ui: &mut Ui) {
         let s = self.scheme;
-        ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            for (lbl, lyr) in [("BERIKUTNYA", false), ("LIRIK", true)] {
-                let sel = self.show_lyrics == lyr;
-                let wid = 96.0;
-                let (rect, resp) = ui.allocate_exact_size(vec2(wid, 30.0), Sense::click());
-                ui.painter().text(
-                    pos2(rect.center().x, rect.center().y - 2.0),
-                    Align2::CENTER_CENTER,
-                    lbl,
-                    FontId::proportional(11.0),
-                    if sel { s.on_surface } else { s.on_surface_variant },
-                );
-                if sel {
-                    ui.painter().rect_filled(
-                        Rect::from_min_size(pos2(rect.left() + 10.0, rect.bottom() - 3.0), vec2(wid - 20.0, 2.0)),
-                        Rounding::same(1.0),
-                        s.on_surface,
-                    );
-                }
-                if resp.clicked() {
-                    self.show_lyrics = lyr;
-                }
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if self.icon_button(ui, Icon::More, 28.0, Btn::Ghost).clicked() {
-                    self.show_queue = false;
-                }
-            });
-        });
-        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+        let kartu = ui.max_rect();
         ui.painter()
-            .rect_filled(line, Rounding::same(0.5), s.outline_variant);
+            .rect_filled(kartu, Rounding::same(18.0), s.surface_low);
+        ui.painter().rect_stroke(
+            kartu,
+            Rounding::same(18.0),
+            egui::Stroke::new(1.0, s.outline_variant),
+        );
+        ui.add_space(2.0);
+        // Kontrol segmen: dua tab dalam satu wadah membulat, tutup di kanan.
+        let (seg, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+        let kiri = Rect::from_min_size(pos2(seg.left(), seg.top() + 3.0), vec2(196.0, 34.0));
+        ui.painter()
+            .rect_filled(kiri, Rounding::same(17.0), s.surface_high);
+        for (i, (lbl, lyr)) in [("Berikutnya", false), ("Lirik", true)].iter().enumerate() {
+            let r = Rect::from_min_size(
+                pos2(kiri.left() + i as f32 * 96.0 + 2.0, kiri.top() + 2.0),
+                vec2(94.0, 30.0),
+            );
+            let resp = ui.interact(r, egui::Id::new(("qp-tab", i)), Sense::click());
+            let sel = self.show_lyrics == *lyr;
+            if sel {
+                ui.painter()
+                    .rect_filled(r, Rounding::same(15.0), s.accent);
+            }
+            ui.painter().text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                *lbl,
+                FontId::proportional(13.0),
+                if sel { s.surface } else { s.on_surface_variant },
+            );
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                self.show_lyrics = *lyr;
+            }
+        }
+        let tutup = Rect::from_center_size(pos2(seg.right() - 16.0, seg.center().y), vec2(30.0, 30.0));
+        let tr = ui.interact(tutup, egui::Id::new("qp-tutup"), Sense::click());
+        if tr.hovered() {
+            ui.painter()
+                .circle_filled(tutup.center(), 15.0, s.on_surface.gamma_multiply(0.08));
+        }
+        draw_icon(ui.painter(), Icon::More, tutup.shrink(6.0), s.on_surface_variant);
+        if tr.clicked() {
+            self.show_queue = false;
+        }
         ui.add_space(10.0);
 
         if self.show_lyrics {
@@ -705,11 +710,11 @@ impl App {
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 ui.set_clip_rect(screen);
-                // latar gelap penuh; tepi atasnya ikut naik bersama animasi
-                ui.painter().rect_filled(
+                // latar aurora penuh; tepi atasnya ikut naik bersama animasi
+                aurora_rect(
+                    ui.painter(),
                     Rect::from_min_max(pos2(screen.left(), screen.top() + dy), screen.max),
-                    Rounding::same(0.0),
-                    s.surface,
+                    &s,
                 );
                 ui.add_space(dy);
                 // Isi tetap seukuran layar penuh, hanya digeser turun; tata
@@ -828,11 +833,17 @@ impl App {
     fn big_art(&mut self, ui: &mut Ui, side: f32, cover: Option<TextureHandle>) {
         let s = self.scheme;
         let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
-        ui.painter().rect_filled(rect, Rounding::same(8.0), s.surface_high);
+        ui.painter().rect_filled(
+            rect.translate(vec2(0.0, 10.0)),
+            Rounding::same(18.0),
+            Color32::from_black_alpha(90),
+        );
+        ui.painter()
+            .rect_filled(rect, Rounding::same(18.0), s.surface_high);
         if let Some(t) = cover {
             egui::Image::new((t.id(), t.size_vec2()))
                 .fit_to_exact_size(vec2(side, side))
-                .rounding(Rounding::same(8.0))
+                .rounding(Rounding::same(18.0))
                 .paint_at(ui, rect);
         }
     }
@@ -1130,6 +1141,172 @@ impl App {
         }
     }
 
+    /// Hero editorial: sampul besar, judul rak pertama, tombol Putar/Acak.
+    fn hero(&mut self, ui: &mut Ui, row: &Row) {
+        let s = self.scheme;
+        let w = ui.available_width();
+        let h = 224.0;
+        let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+        let thumb = row.items.first().map(|c| c.thumb.clone()).unwrap_or_default();
+        let ctx = ui.ctx().clone();
+        if !thumb.is_empty() {
+            self.ensure_thumb(&ctx, &thumb);
+        }
+        ui.painter().rect_filled(
+            rect,
+            Rounding::same(22.0),
+            campur(s.surface_high, s.accent, 0.20),
+        );
+        ui.painter().rect_stroke(
+            rect,
+            Rounding::same(22.0),
+            Stroke::new(1.0, s.outline_variant),
+        );
+        let side = 164.0;
+        let art = Rect::from_min_size(
+            pos2(rect.left() + 30.0, rect.center().y - side / 2.0),
+            vec2(side, side),
+        );
+        ui.painter()
+            .rect_filled(art, Rounding::same(16.0), s.surface_high);
+        if let Some(t) = self.thumb_of(&thumb) {
+            egui::Image::new((t.id(), t.size_vec2()))
+                .fit_to_exact_size(art.size())
+                .rounding(Rounding::same(16.0))
+                .paint_at(ui, art);
+        }
+        let x = art.right() + 30.0;
+        // Mozaik sampul berikutnya mengisi sisi kanan panel.
+        let mozaik = rect.width() >= 760.0 && row.items.len() > 1;
+        if mozaik {
+            let u = 96.0;
+            let gap = 12.0;
+            let total = u * 2.0 + gap;
+            let mx = rect.right() - 28.0 - total;
+            let my = rect.center().y - total / 2.0;
+            for (k, c) in row.items.iter().skip(1).take(4).enumerate() {
+                let col = k % 2;
+                let rw = k / 2;
+                let r = Rect::from_min_size(
+                    pos2(mx + col as f32 * (u + gap), my + rw as f32 * (u + gap)),
+                    vec2(u, u),
+                );
+                if !c.thumb.is_empty() {
+                    self.ensure_thumb(&ctx, &c.thumb);
+                }
+                ui.painter()
+                    .rect_filled(r, Rounding::same(14.0), s.surface_high);
+                if let Some(t) = self.thumb_of(&c.thumb) {
+                    egui::Image::new((t.id(), t.size_vec2()))
+                        .fit_to_exact_size(r.size())
+                        .rounding(Rounding::same(14.0))
+                        .paint_at(ui, r);
+                }
+            }
+        }
+        let ruang = if mozaik {
+            (rect.right() - x - 28.0 - 224.0).max(140.0)
+        } else {
+            (rect.right() - x - 28.0).max(120.0)
+        };
+        ui.painter().text(
+            pos2(x, rect.top() + 44.0),
+            Align2::LEFT_CENTER,
+            "MIX PILIHAN",
+            FontId::proportional(11.0),
+            s.accent,
+        );
+        ui.painter().text(
+            pos2(x, rect.top() + 84.0),
+            Align2::LEFT_CENTER,
+            pas(ui.ctx(), &row.title, ruang, 32.0),
+            FontId::proportional(32.0),
+            s.on_surface,
+        );
+        let sub = format!("{} lagu • dipilih untukmu", row.items.len());
+        ui.painter().text(
+            pos2(x, rect.top() + 118.0),
+            Align2::LEFT_CENTER,
+            pas(ui.ctx(), &sub, ruang, 14.0),
+            FontId::proportional(14.0),
+            s.on_surface_variant,
+        );
+
+        let by = rect.bottom() - 56.0;
+        let play_r = Rect::from_min_size(pos2(x, by), vec2(140.0, 44.0));
+        let pr = ui.interact(play_r, egui::Id::new("hero-play"), Sense::click());
+        ui.painter().rect_filled(
+            play_r,
+            Rounding::same(22.0),
+            if pr.hovered() { Color32::from_gray(230) } else { Color32::WHITE },
+        );
+        draw_icon(
+            ui.painter(),
+            Icon::Play,
+            Rect::from_center_size(pos2(play_r.left() + 26.0, play_r.center().y), vec2(16.0, 16.0)),
+            s.on_primary,
+        );
+        ui.painter().text(
+            pos2(play_r.left() + 42.0, play_r.center().y),
+            Align2::LEFT_CENTER,
+            "Putar",
+            FontId::proportional(14.0),
+            s.on_primary,
+        );
+
+        let shuf_r = Rect::from_min_size(pos2(play_r.right() + 12.0, by), vec2(132.0, 44.0));
+        let sr = ui.interact(shuf_r, egui::Id::new("hero-shuf"), Sense::click());
+        ui.painter().rect_filled(
+            shuf_r,
+            Rounding::same(22.0),
+            s.on_surface.gamma_multiply(if sr.hovered() { 0.14 } else { 0.07 }),
+        );
+        ui.painter().rect_stroke(
+            shuf_r,
+            Rounding::same(22.0),
+            Stroke::new(1.0, s.outline_variant),
+        );
+        draw_icon(
+            ui.painter(),
+            Icon::Shuffle,
+            Rect::from_center_size(pos2(shuf_r.left() + 26.0, shuf_r.center().y), vec2(16.0, 16.0)),
+            s.on_surface,
+        );
+        ui.painter().text(
+            pos2(shuf_r.left() + 42.0, shuf_r.center().y),
+            Align2::LEFT_CENTER,
+            "Acak",
+            FontId::proportional(14.0),
+            s.on_surface,
+        );
+
+        if pr.clicked() || sr.clicked() {
+            let q: Vec<Track> = row
+                .items
+                .iter()
+                .filter(|c| c.kind == "song")
+                .map(|c| Track {
+                    id: c.id.clone(),
+                    title: c.title.clone(),
+                    artist: c.sub.split('•').next().unwrap_or("").trim().to_string(),
+                    album: String::new(),
+                    thumb: c.thumb.clone(),
+                    dur: String::new(),
+                    secs: 0.0,
+                })
+                .collect();
+            if let Some(first) = q.first().cloned() {
+                let acak = sr.clicked();
+                self.play_track(first, Some(q));
+                if acak && !self.shuffle_on {
+                    self.shuffle_queue();
+                }
+            } else if let Some(c) = row.items.first() {
+                self.open_card(c);
+            }
+        }
+    }
+
     pub(super) fn tab_home(&mut self, ui: &mut Ui, compact: bool) {
         let s = self.scheme;
         if self.home.is_empty() && !self.home_err.is_empty() {
@@ -1145,6 +1322,16 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add_space(10.0);
+                // Hero dari rak pertama yang cukup isi, lalu chip suasana.
+                let hero_idx = rows
+                    .iter()
+                    .position(|r| r.items.len() >= 3)
+                    .or_else(|| if rows.is_empty() { None } else { Some(0) });
+                if let Some(hi) = hero_idx {
+                    let r = rows[hi].clone();
+                    self.hero(ui, &r);
+                    ui.add_space(22.0);
+                }
                 // chip suasana, seperti baris mood di YouTube Music
                 ScrollArea::horizontal()
                     .id_salt("moods")
@@ -1168,6 +1355,9 @@ impl App {
                     });
 
                 for (i, row) in rows.iter().enumerate() {
+                    if Some(i) == hero_idx {
+                        continue;
+                    }
                     ui.add_space(if i == 0 { 18.0 } else { 26.0 });
                     ui.horizontal(|ui| {
                         ui.label(

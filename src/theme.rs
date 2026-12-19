@@ -31,6 +31,10 @@ pub struct Scheme {
     pub outline_variant: Color32,
     /// Garis kolom isian saat fokus (token `garis-isian`).
     pub outline_fokus: Color32,
+    /// Aksen hidup dari hue sampul: bilah durasi, penanda tab aktif, fokus.
+    pub accent: Color32,
+    /// Versi redup aksen untuk latar pil aktif.
+    pub accent_dim: Color32,
 }
 
 /// Hue dan saturasi kasar dari warna benih.
@@ -95,34 +99,38 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 pub fn scheme(dark: bool, seed: Option<[u8; 3]>) -> Scheme {
     let (h, s) = seed_hs(seed);
     if dark {
-        // Netral dari kanvas, dengan sentuhan hue sampul 4% supaya sampul
-        // berwarna tidak terasa menempel di atas abu-abu mati.
+        // "Malam aurora": dasar hampir hitam dengan siraman hue sampul di
+        // permukaan, plus satu aksen hidup dari hue yang sama.
         let tint = |l: f32, sat: f32| hsl(h, s * sat, l);
+        let accent = hsl(h, (s * 1.05).clamp(0.45, 0.80), 0.66);
         Scheme {
             dark,
             primary: warna::TEKS,
             on_primary: warna::LATAR,
-            primary_container: warna::KARTU,
-            on_primary_container: warna::TEKS,
-            secondary_container: warna::ISIAN,
-            on_secondary_container: warna::REDUP,
-            surface: mix(warna::LATAR, tint(0.07, 0.05), 0.35),
-            surface_low: mix(warna::PERMUKAAN, tint(0.09, 0.05), 0.35),
-            surface_high: mix(warna::ISIAN, tint(0.11, 0.05), 0.30),
-            surface_highest: mix(warna::KARTU, tint(0.14, 0.05), 0.30),
+            primary_container: accent,
+            on_primary_container: hsl(h, s * 0.6, 0.12),
+            secondary_container: mix(warna::KARTU, accent, 0.22),
+            on_secondary_container: warna::TEKS,
+            surface: mix(warna::LATAR, tint(0.05, 0.50), 0.55),
+            surface_low: mix(warna::PERMUKAAN, tint(0.07, 0.55), 0.55),
+            surface_high: mix(warna::ISIAN, tint(0.10, 0.50), 0.50),
+            surface_highest: mix(warna::KARTU, tint(0.14, 0.45), 0.50),
             on_surface: warna::TEKS,
             on_surface_variant: warna::REDUP,
             outline: warna::GARIS,
-            outline_variant: warna::GARIS_ISIAN.gamma_multiply(0.55),
-            outline_fokus: warna::GARIS_ISIAN,
+            outline_variant: warna::GARIS.gamma_multiply(0.55),
+            outline_fokus: accent,
+            accent,
+            accent_dim: mix(warna::KARTU, accent, 0.30),
         }
     } else {
+        let accent = hsl(h, (s * 0.95).max(0.50), 0.42);
         Scheme {
             dark,
-            primary: hsl(h, (s * 0.90).max(0.42), 0.40),
+            primary: accent,
             on_primary: hsl(h, 0.20, 0.99),
-            primary_container: hsl(h, s * 0.42, 0.90),
-            on_primary_container: hsl(h, s * 0.55, 0.16),
+            primary_container: accent,
+            on_primary_container: hsl(h, 0.20, 0.99),
             secondary_container: hsl(h, s * 0.30, 0.90),
             on_secondary_container: hsl(h, s * 0.40, 0.18),
             surface: hsl(h, s * 0.10, 0.975),
@@ -133,7 +141,9 @@ pub fn scheme(dark: bool, seed: Option<[u8; 3]>) -> Scheme {
             on_surface_variant: hsl(h, 0.14, 0.38),
             outline: hsl(h, 0.10, 0.52),
             outline_variant: hsl(h, 0.10, 0.78),
-            outline_fokus: hsl(h, 0.10, 0.44),
+            outline_fokus: accent,
+            accent,
+            accent_dim: hsl(h, s * 0.35, 0.86),
         }
     }
 }

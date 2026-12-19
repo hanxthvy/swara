@@ -4,14 +4,16 @@ use egui::Color32;
 
 pub mod warna {
     use egui::Color32;
-    pub const LATAR: Color32 = Color32::from_rgb(0x12, 0x12, 0x12);
-    pub const PERMUKAAN: Color32 = Color32::from_rgb(0x18, 0x18, 0x18);
-    pub const ISIAN: Color32 = Color32::from_rgb(0x1f, 0x1f, 0x1f);
-    pub const KARTU: Color32 = Color32::from_rgb(0x25, 0x25, 0x25);
-    pub const TEKS: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
-    pub const REDUP: Color32 = Color32::from_rgb(0xb3, 0xb3, 0xb3);
-    pub const GARIS: Color32 = Color32::from_rgb(0x4d, 0x4d, 0x4d);
-    pub const GARIS_ISIAN: Color32 = Color32::from_rgb(0x7c, 0x7c, 0x7c);
+    // Palet "malam aurora": dasar lebih dalam dari sebelumnya, permukaan
+    // bertingkat tipis, dan warna aksen datang dari benih sampul (theme.rs).
+    pub const LATAR: Color32 = Color32::from_rgb(0x08, 0x08, 0x0b);
+    pub const PERMUKAAN: Color32 = Color32::from_rgb(0x0f, 0x0f, 0x14);
+    pub const ISIAN: Color32 = Color32::from_rgb(0x17, 0x17, 0x1e);
+    pub const KARTU: Color32 = Color32::from_rgb(0x21, 0x21, 0x2a);
+    pub const TEKS: Color32 = Color32::from_rgb(0xf6, 0xf6, 0xfa);
+    pub const REDUP: Color32 = Color32::from_rgb(0x9d, 0x9d, 0xaa);
+    pub const GARIS: Color32 = Color32::from_rgb(0x55, 0x55, 0x63);
+    pub const GARIS_ISIAN: Color32 = Color32::from_rgb(0x86, 0x86, 0x96);
 }
 
 pub mod ukuran {

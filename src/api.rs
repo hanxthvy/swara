@@ -431,14 +431,54 @@ impl Api {
         Ok(out)
     }
 
+    /// Ambil kredensial baru, buang yang tersimpan. Dipakai kalau googlevideo
+    /// menolak URL (403): visitorData lama kadang sudah tidak dianggap sah
+    /// walau umurnya belum sehari.
+    fn segarkan_creds(&self) -> Result<Creds> {
+        *self.creds.lock().unwrap() = None;
+        let _ = fs::remove_file(cache_dir().join("creds.json"));
+        self.creds()
+    }
+
     pub fn stream(&self, video_id: &str) -> Result<Stream> {
-        let c = self.creds()?;
+        let mut segar = false;
+        loop {
+            let c = if segar {
+                self.segarkan_creds()?
+            } else {
+                self.creds()?
+            };
+            let s = self.stream_dengan(video_id, &c)?;
+            // Permintaan seukuran asli (`bytes=0-`): visitorData yang ditandai
+            // masih menjawab 206 untuk potongan kecil, tapi 403 untuk unduhan
+            // penuh. Jadi yang dicek harus bentuk yang sama dengan unduhan.
+            let url_ok = self
+                .client
+                .get(&s.url)
+                .header("User-Agent", UA_VIS)
+                .header("Range", "bytes=0-")
+                .header("Accept-Encoding", "identity")
+                .timeout(Duration::from_secs(20))
+                .send()
+                .map(|r| r.status().is_success() || r.status().as_u16() == 206)
+                .unwrap_or(false);
+            if url_ok {
+                return Ok(s);
+            }
+            if segar {
+                return Err(anyhow!("URL audio ditolak googlevideo"));
+            }
+            segar = true;
+        }
+    }
+
+    fn stream_dengan(&self, video_id: &str, c: &Creds) -> Result<Stream> {
         let body = json!({
             "context": {"client": {
                 "clientName": "VISIONOS", "clientVersion": "1.02",
                 "deviceMake": "Apple", "deviceModel": "RealityDevice17,1",
                 "osName": "visionOS", "osVersion": "26.5.23O471",
-                "hl": "id", "gl": "ID", "visitorData": c.vd,
+                "hl": "id", "gl": "ID", "visitorData": c.vd.clone(),
             }},
             "videoId": video_id,
             "contentCheckOk": true,
